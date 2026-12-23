@@ -1,0 +1,321 @@
+"""Generic Agent worker slot client.
+
+A worker can run on the same computer as the master or on another machine
+reachable through Tailscale. It reconnects automatically, reports registration
+metadata, streams subprocess output line by line, and accepts run/kill commands.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import signal
+import socket
+import time
+from pathlib import Path
+from typing import Any
+
+try:
+    import websockets
+except ImportError:  # pragma: no cover
+    websockets = None  # type: ignore
+
+try:
+    from .agent_runner import AgentRunner, WorkspaceSecurityError
+except ImportError:
+    from agent_runner import AgentRunner, WorkspaceSecurityError
+
+
+class WorkerClient:
+    def __init__(
+        self,
+        master_url: str | None = None,
+        token: str | None = None,
+        slot_id: str | None = None,
+        role: str | None = None,
+        workspace: str | os.PathLike[str] | None = None,
+        host_name: str | None = None,
+        reconnect_seconds: float = 3.0,
+    ) -> None:
+        self.master_url = master_url or os.getenv("MASTER_WS_URL", "ws://127.0.0.1:8000/ws/worker")
+        self.token = token if token is not None else os.getenv("HUB_TOKEN", "")
+        self.slot_id = slot_id or os.getenv("SLOT_ID", f"{socket.gethostname()}-general-1")
+        self.role = role or os.getenv("WORKER_ROLE", "general")
+        self.workspace = Path(workspace or os.getenv("WORKSPACE_ROOT", os.getcwd())).expanduser().resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.host_name = host_name or os.getenv("HOST_NAME", socket.gethostname())
+        self.reconnect_seconds = max(0.5, float(reconnect_seconds))
+        # AgentRunner calls the Master HTTP proxy. Derive its URL from the
+        # worker WebSocket when a separate MASTER_HTTP_URL is not provided so
+        # remote Tailscale workers use the same host automatically.
+        runner_http = os.getenv("MASTER_HTTP_URL")
+        if not runner_http:
+            runner_http = self.master_url.replace("wss://", "https://").replace("ws://", "http://")
+            if runner_http.endswith("/ws/worker"):
+                runner_http = runner_http[:-len("/ws/worker")]
+        self.agent_runner = AgentRunner(master_http_url=runner_http, token=self.token, workspace_root=self.workspace)
+        self.ws: Any = None
+        self.running: dict[str, asyncio.Task[Any]] = {}
+        self.processes: dict[str, asyncio.subprocess.Process] = {}
+        self._killed: set[str] = set()
+        self._stopping = False
+        self._send_lock = asyncio.Lock()
+
+    def registration(self) -> dict[str, Any]:
+        return {
+            "type": "register",
+            "slot_id": self.slot_id,
+            "host_name": self.host_name,
+            # hostname is retained for older masters.
+            "hostname": self.host_name,
+            "role": self.role,
+            "workspace": str(self.workspace),
+            "status": "idle",
+            "os": platform.platform(),
+        }
+
+    async def send(self, message: dict[str, Any]) -> None:
+        if self.ws is None:
+            return
+        async with self._send_lock:
+            await self.ws.send(json.dumps(message, ensure_ascii=False))
+
+    async def send_log(self, task_id: str, stream: str, line: str, **extra: Any) -> None:
+        message = {"type": "log", "slot_id": self.slot_id, "task_id": task_id, "stream": stream, "line": line}
+        message.update(extra)
+        try:
+            await self.send(message)
+        except Exception:
+            pass
+
+    async def _pump(self, reader: asyncio.StreamReader, task_id: str, stream: str) -> None:
+        while True:
+            line = await reader.readline()
+            if not line:
+                return
+            await self.send_log(task_id, stream, line.decode("utf-8", errors="replace").rstrip("\r\n"))
+
+    def safe_cwd(self, subdir: str | None) -> Path:
+        raw = str(subdir or "").strip()
+        cwd = self.workspace if not raw else (self.workspace / raw).resolve()
+        try:
+            cwd.relative_to(self.workspace)
+        except ValueError as exc:
+            raise WorkspaceSecurityError(f"subdir escapes WORKSPACE_ROOT: {raw}") from exc
+        if not cwd.is_dir():
+            raise WorkspaceSecurityError(f"subdir is not a directory: {raw}")
+        return cwd
+
+    async def _run_shell_task(self, task_id: str, command: str, subdir: str) -> tuple[int, str]:
+        cwd = self.safe_cwd(subdir)
+        command = AgentRunner.validate_command(command)
+        process_kwargs: dict[str, Any] = {
+            "cwd": str(cwd),
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+        }
+        if os.name != "nt":
+            process_kwargs["start_new_session"] = True
+        proc = await asyncio.create_subprocess_shell(command, **process_kwargs)
+        self.processes[task_id] = proc
+        pumps = [asyncio.create_task(self._pump(proc.stdout, task_id, "stdout")), asyncio.create_task(self._pump(proc.stderr, task_id, "stderr"))]
+        status = "succeeded"
+        try:
+            code = await proc.wait()
+            if task_id in self._killed:
+                status = "killed"
+            elif code != 0:
+                status = "failed"
+        except asyncio.CancelledError:
+            status = "killed"
+            try:
+                if os.name != "nt":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            except (ProcessLookupError, PermissionError):
+                pass
+            raise
+        finally:
+            await asyncio.gather(*pumps, return_exceptions=True)
+            self.processes.pop(task_id, None)
+        return int(proc.returncode or 0), status
+
+    async def _run_agent_task(self, task_id: str, message: dict[str, Any]) -> tuple[int, str, dict[str, Any]]:
+        payload = message.get("payload")
+        prompt = str(message.get("prompt") or message.get("command") or (json.dumps(payload, ensure_ascii=False) if payload is not None else ""))
+        role = str(message.get("role") or message.get("agent_kind") or (payload or {}).get("kind") or self.role)
+        subdir = str(message.get("subdir") or "")
+        test_command = str(message.get("test_command") or (payload or {}).get("test_command") or "")
+        max_rounds = int(message.get("max_rounds") or (payload or {}).get("max_rounds") or 3)
+        isolation_id = None
+        if role.lower() == "coder" and isinstance(payload, dict):
+            isolation_id = f"{payload.get('pipeline_id', 'pipeline')}-{(payload.get('subtask') or {}).get('subtask_id', task_id)}"
+
+        async def callback(stream: str, line: str) -> None:
+            await self.send_log(task_id, stream, line, phase="agent", role=role)
+
+        result = await self.agent_runner.run_agent(task_id, prompt, role=role, subdir=subdir,
+                                                   test_command=test_command, max_rounds=max_rounds,
+                                                   isolation_id=isolation_id,
+                                                   callback=callback)
+        status = str(result.get("status", "completed")).lower()
+        exit_code = int(result.get("exit_code", 0) or 0)
+        return exit_code, "succeeded" if status in {"pass", "passed", "succeeded", "completed"} else status, result
+
+    async def execute(self, message: dict[str, Any]) -> None:
+        task_id = str(message.get("task_id") or "")
+        if not task_id:
+            await self.send({"type": "error", "error": "task_id is required"})
+            return
+        command = str(message.get("command") or "").strip()
+        mode = str(message.get("mode") or message.get("agent_mode") or "shell").lower()
+        self._killed.discard(task_id)
+        try:
+            await self.send({"type": "task_started", "slot_id": self.slot_id, "task_id": task_id,
+                             "status": "running", "phase": "executing", "role": self.role})
+            result: Any = None
+            if mode in {"agent", "coding", "review", "planner"} or message.get("prompt") or message.get("payload"):
+                exit_code, status, result = await self._run_agent_task(task_id, message)
+            else:
+                exit_code, status = await self._run_shell_task(task_id, command, str(message.get("subdir") or ""))
+            await self.send({"type": "task_done", "slot_id": self.slot_id, "task_id": task_id,
+                             "exit_code": exit_code, "status": status, "result": result})
+        except asyncio.CancelledError:
+            await self.send({"type": "task_done", "slot_id": self.slot_id, "task_id": task_id,
+                             "exit_code": -15, "status": "killed"})
+        except Exception as exc:
+            await self.send_log(task_id, "stderr", str(exc), phase="worker")
+            await self.send({"type": "task_done", "slot_id": self.slot_id, "task_id": task_id,
+                             "exit_code": -1, "status": "failed", "error": str(exc)})
+        finally:
+            self.running.pop(task_id, None)
+
+    async def kill(self, task_id: str) -> None:
+        self._killed.add(task_id)
+        proc = self.processes.get(task_id)
+        had_process = proc is not None
+        if proc and proc.returncode is None:
+            try:
+                if os.name != "nt":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            except (ProcessLookupError, PermissionError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                try:
+                    if os.name != "nt":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
+        task = self.running.get(task_id)
+        if task and not task.done() and not had_process:
+            # The process waiter generally emits task_done itself. Cancellation
+            # is a fallback for agent tasks that are in an HTTP model call.
+            task.cancel()
+
+    async def handle(self, message: dict[str, Any]) -> None:
+        kind = message.get("type")
+        if kind == "run_task":
+            task_id = str(message.get("task_id") or "")
+            if task_id in self.running:
+                await self.send({"type": "error", "error": "task already running", "task_id": task_id})
+                return
+            task = asyncio.create_task(self.execute(message))
+            self.running[task_id] = task
+        elif kind == "kill_task":
+            await self.kill(str(message.get("task_id") or ""))
+        elif kind == "ping":
+            await self.send({"type": "pong", "slot_id": self.slot_id})
+
+    async def heartbeat(self) -> None:
+        while self.ws is not None and not self._stopping:
+            await asyncio.sleep(10)
+            try:
+                await self.send({"type": "heartbeat", "slot_id": self.slot_id, "status": "busy" if self.running else "idle"})
+            except Exception:
+                return
+
+    async def session(self) -> None:
+        if websockets is None:
+            raise RuntimeError("install websockets before starting worker")
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        # websockets renamed extra_headers to additional_headers. Support both
+        # so the worker stays usable across the common package versions.
+        try:
+            connector = websockets.connect(self.master_url, additional_headers=headers, ping_interval=20, ping_timeout=20)
+        except TypeError:  # pragma: no cover
+            connector = websockets.connect(self.master_url, extra_headers=headers, ping_interval=20, ping_timeout=20)
+        async with connector as ws:
+            self.ws = ws
+            await self.send(self.registration())
+            heartbeat = asyncio.create_task(self.heartbeat())
+            try:
+                async for raw in ws:
+                    try:
+                        message = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(message, dict):
+                        await self.handle(message)
+            finally:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+                self.ws = None
+                # A disconnected slot cannot safely report process output.
+                # Stop local work so a reconnect does not inherit orphaned
+                # tasks that the master believes are offline.
+                for task_id in list(self.running):
+                    await self.kill(task_id)
+
+    async def run_forever(self) -> None:
+        self._stopping = False
+        while not self._stopping:
+            try:
+                await self.session()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self.ws is not None:
+                    self.ws = None
+                print(f"[worker {self.slot_id}] connection lost: {exc}", flush=True)
+            if not self._stopping:
+                await asyncio.sleep(self.reconnect_seconds)
+
+    async def stop(self) -> None:
+        self._stopping = True
+        for task_id in list(self.running):
+            await self.kill(task_id)
+        if self.ws is not None:
+            await self.ws.close()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Agent Hub worker slot")
+    parser.add_argument("--master", default=os.getenv("MASTER_WS_URL", "ws://127.0.0.1:8000/ws/worker"))
+    parser.add_argument("--token", default=os.getenv("HUB_TOKEN", ""))
+    parser.add_argument("--slot-id", default=os.getenv("SLOT_ID"))
+    parser.add_argument("--role", default=os.getenv("WORKER_ROLE", "general"))
+    parser.add_argument("--workspace", default=os.getenv("WORKSPACE_ROOT", os.getcwd()))
+    parser.add_argument("--host-name", default=os.getenv("HOST_NAME", socket.gethostname()))
+    return parser.parse_args()
+
+
+async def _main() -> None:
+    args = parse_args()
+    worker = WorkerClient(args.master, args.token, args.slot_id, args.role, args.workspace, args.host_name)
+    try:
+        await worker.run_forever()
+    except KeyboardInterrupt:
+        await worker.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

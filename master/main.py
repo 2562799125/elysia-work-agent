@@ -1,0 +1,495 @@
+"""Master service for a local or Tailscale-connected multi-Agent workbench."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+import uuid
+from collections import deque
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+try:
+    from .db import Database
+    from .orchestrator import Orchestrator
+    from .pool import KeyPool, PoolCoolingError, PoolError, UpstreamError
+except ImportError:
+    from db import Database
+    from orchestrator import Orchestrator
+    from pool import KeyPool, PoolCoolingError, PoolError, UpstreamError
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+load_dotenv(ROOT.parent / ".env")
+load_dotenv(ROOT / ".env")
+
+HUB_TOKEN = os.getenv("HUB_TOKEN", "")
+HOST = os.getenv("HOST", "0.0.0.0")
+PORT = int(os.getenv("PORT", "8000"))
+WORKSPACE_ROOT = os.path.abspath(os.path.expanduser(os.getenv("WORKSPACE_ROOT", str(ROOT.parent))))
+DB_SETTING = os.getenv("DB_PATH") or os.getenv("MASTER_DB") or str(ROOT / "data" / "master.db")
+_db_path = Path(os.path.expanduser(DB_SETTING))
+if not _db_path.is_absolute():
+    _db_path = (ROOT.parent / _db_path) if str(_db_path).startswith("master/") else (ROOT / _db_path)
+DB_PATH = str(_db_path.resolve())
+API_KEYS = [x.strip() for x in os.getenv("API_KEYS", os.getenv("DEEPSEEK_KEYS", "")).split(",") if x.strip()]
+API_BASE_URL = os.getenv("API_BASE_URL", os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")).rstrip("/")
+
+
+def iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class HubState:
+    def __init__(self) -> None:
+        self.db = Database(DB_PATH)
+        self.pool = KeyPool(API_KEYS, API_BASE_URL, cooldown_seconds=60.0)
+        self.slots: dict[str, dict[str, Any]] = {}
+        self.dashboard_clients: set[WebSocket] = set()
+        self.lock = asyncio.Lock()
+        self.orchestrator = Orchestrator(self.db, self.find_slots, self.dispatch_agent_task, self.broadcast)
+
+    def public_slot(self, slot: dict[str, Any]) -> dict[str, Any]:
+        public = {k: v for k, v in slot.items() if k not in {"ws", "logs"}}
+        if slot.get("logs"):
+            public["logs"] = list(slot["logs"])[-200:]
+        return public
+
+    def find_slots(self, role: str, idle_only: bool = True) -> list[dict[str, Any]]:
+        values = []
+        for slot in self.slots.values():
+            if role not in {"general", slot.get("role", "general")} and slot.get("role") != "general":
+                continue
+            if idle_only and (slot.get("status") != "idle" or not slot.get("ws")):
+                continue
+            values.append(self.public_slot(slot))
+        return values
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "type": "snapshot",
+            "slots": [self.public_slot(x) for x in self.slots.values()],
+            "keys": self.pool.status(),
+            "pool": self.pool.status(),
+            "pipelines": self.orchestrator.list_pipelines(100),
+        }
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        message = json.dumps(event, ensure_ascii=False)
+        dead = []
+        for ws in list(self.dashboard_clients):
+            try:
+                await ws.send_text(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.dashboard_clients.discard(ws)
+
+    async def slot_update(self, slot: dict[str, Any]) -> None:
+        await self.broadcast({"type": "slot_update", "slot": self.public_slot(slot)})
+
+    async def dispatch_agent_task(self, slot_public: dict[str, Any], task_id: str, kind: str, payload: dict[str, Any]) -> bool:
+        slot_id = slot_public.get("slot_id", "")
+        async with self.lock:
+            slot = self.slots.get(slot_id)
+            if not slot or slot.get("status") != "idle" or not slot.get("ws"):
+                return False
+            slot.update({
+                "status": "busy",
+                "current_task_id": task_id,
+                "current_stage": kind,
+                "current_command": f"agent:{kind}",
+                "started_at": time.time(),
+            })
+            try:
+                await slot["ws"].send_text(json.dumps({
+                    "type": "run_task",
+                    "task_id": task_id,
+                    "kind": "agent",
+                    "mode": "agent",
+                    "role": kind,
+                    "agent_kind": kind,
+                    "subdir": payload.get("repo_path", ""),
+                    "command": "",
+                    "payload": payload,
+                }, ensure_ascii=False))
+            except Exception:
+                slot.update({"ws": None, "status": "offline", "current_task_id": None, "current_stage": "", "current_command": ""})
+                await self.slot_update(slot)
+                return False
+        await self.slot_update(slot)
+        self._create_generic_task(task_id, slot_id, f"agent:{kind}")
+        return True
+
+    def _create_generic_task(self, task_id: str, slot_id: str, command: str) -> None:
+        try:
+            self.db.create_task(task_id=task_id, slot_id=slot_id, command=command, status="running")
+        except TypeError:
+            try:
+                self.db.create_task(task_id, slot_id, command, status="running")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    async def dispatch_command(self, slot_id: str, command: str, subdir: str = "") -> dict[str, Any]:
+        command = str(command or "").strip()
+        if not command:
+            raise HTTPException(400, "command is required")
+        task_id = uuid.uuid4().hex
+        async with self.lock:
+            slot = self.slots.get(slot_id)
+            if not slot or slot.get("status") != "idle" or not slot.get("ws"):
+                raise HTTPException(409, "slot is not online and idle")
+            slot.update({"status": "busy", "current_task_id": task_id, "current_stage": "command", "current_command": command, "started_at": time.time()})
+            self._create_generic_task(task_id, slot_id, command)
+            try:
+                await slot["ws"].send_text(json.dumps({"type": "run_task", "task_id": task_id, "kind": "command", "subdir": subdir or "", "command": command}, ensure_ascii=False))
+            except Exception as exc:
+                slot.update({"ws": None, "status": "offline", "current_task_id": None, "current_stage": "", "current_command": ""})
+                await self.slot_update(slot)
+                raise HTTPException(502, f"worker send failed: {exc}") from exc
+        await self.slot_update(slot)
+        return {"task_id": task_id, "slot_id": slot_id, "command": command, "status": "running"}
+
+    async def handle_worker_message(self, ws: WebSocket, msg: dict[str, Any], registered: Optional[str]) -> Optional[str]:
+        kind = msg.get("type")
+        if kind == "register":
+            slot_id = str(msg.get("slot_id", "")).strip()
+            if not slot_id:
+                await ws.send_json({"type": "error", "error": "slot_id is required"})
+                return registered
+            role = str(msg.get("role", "general"))
+            if role not in {"planner", "coder", "reviewer", "general"}:
+                role = "general"
+            async with self.lock:
+                old = self.slots.get(slot_id)
+                if old and old.get("ws") and old.get("ws") is not ws:
+                    try:
+                        await old["ws"].close(code=4002, reason="slot replaced")
+                    except Exception:
+                        pass
+                slot = old or {"slot_id": slot_id, "logs": deque(maxlen=1000)}
+                slot.update({
+                    "slot_id": slot_id,
+                    "host_name": msg.get("host_name", msg.get("hostname", "")),
+                    "role": role,
+                    "workspace": msg.get("workspace", ""),
+                    "status": "idle",
+                    "current_task_id": None,
+                    "current_stage": "",
+                    "current_command": "",
+                    "connected_at": iso_now(),
+                    "last_seen": time.time(),
+                    "ws": ws,
+                })
+                self.slots[slot_id] = slot
+            await ws.send_json({"type": "registered", "slot_id": slot_id, "server_time": iso_now()})
+            await self.slot_update(slot)
+            await self.orchestrator.on_slot_available(slot_id)
+            return slot_id
+        if not registered:
+            await ws.send_json({"type": "error", "error": "register is required first"})
+            return registered
+        slot = self.slots.get(registered)
+        if not slot:
+            return registered
+        slot["last_seen"] = time.time()
+        if kind == "heartbeat":
+            await ws.send_json({"type": "heartbeat_ack", "server_time": iso_now()})
+            return registered
+        if kind == "log":
+            task_id = str(msg.get("task_id", ""))
+            stream = str(msg.get("stream", "stdout"))
+            line = str(msg.get("line", ""))
+            slot.setdefault("logs", deque(maxlen=1000)).append({"ts": iso_now(), "stream": stream, "line": line})
+            try:
+                assignment = self.orchestrator.assignments.get(task_id, {})
+                self.db.append_log(assignment.get("pipeline_id"), assignment.get("subtask_id"), registered, stream, line)
+            except Exception:
+                pass
+            await self.broadcast({"type": "log", "slot_id": registered, "task_id": task_id, "stream": stream, "line": line})
+            return registered
+        if kind == "task_done":
+            task_id = str(msg.get("task_id", ""))
+            status = str(msg.get("status", "succeeded"))
+            exit_code = msg.get("exit_code")
+            result = msg.get("result")
+            output = str(msg.get("output", ""))
+            if slot.get("current_task_id") == task_id:
+                slot.update({"status": "idle", "current_task_id": None, "current_stage": "", "current_command": "", "finished_at": time.time()})
+            try:
+                self.db.update_task(task_id, status=status, exit_code=exit_code, finished_at=time.time(), result=json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result or output))
+            except Exception:
+                pass
+            await self.broadcast({"type": "task_done", "slot_id": registered, "task_id": task_id, "status": status, "exit_code": exit_code, "result": result, "output": output, "slot": self.public_slot(slot)})
+            await self.slot_update(slot)
+            await self.orchestrator.handle_task_done(task_id, registered, status, exit_code, result, output)
+            await self.orchestrator.on_slot_available(registered)
+            return registered
+        await ws.send_json({"type": "error", "error": f"unknown message type: {kind}"})
+        return registered
+
+    async def disconnect_worker(self, ws: WebSocket, registered: Optional[str]) -> None:
+        if not registered:
+            return
+        slot = self.slots.get(registered)
+        if not slot or slot.get("ws") is not ws:
+            return
+        task_id = slot.get("current_task_id")
+        if task_id:
+            try:
+                self.db.update_task(task_id, status="worker_disconnected", exit_code=-1, finished_at=time.time())
+            except Exception:
+                pass
+        slot.update({"ws": None, "status": "offline", "current_task_id": None, "current_stage": "", "current_command": ""})
+        await self.slot_update(slot)
+
+
+state = HubState()
+
+
+def token_from_request(request: Request) -> Optional[str]:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.query_params.get("token")
+
+
+def verify_token(token: Optional[str]) -> None:
+    if not HUB_TOKEN:
+        raise HTTPException(503, "HUB_TOKEN is not configured")
+    if token != HUB_TOKEN:
+        raise HTTPException(401, "invalid HUB_TOKEN")
+
+
+async def require_token(request: Request) -> None:
+    verify_token(token_from_request(request))
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    state.db.init()
+    yield
+    for slot in list(state.slots.values()):
+        if slot.get("ws"):
+            try:
+                await slot["ws"].close()
+            except Exception:
+                pass
+    await state.pool.close()
+
+
+app = FastAPI(title="Multi-Agent Workbench Master", version="1.0.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> FileResponse:
+    return FileResponse(ROOT / "static" / "index.html")
+
+
+@app.get("/health", dependencies=[Depends(require_token)])
+async def health() -> dict[str, Any]:
+    return {"ok": True, "service": "master", "slots": len(state.slots)}
+
+
+@app.get("/api/state", dependencies=[Depends(require_token)])
+async def api_state() -> dict[str, Any]:
+    return state.snapshot()
+
+
+@app.get("/api/status", dependencies=[Depends(require_token)])
+async def api_status() -> dict[str, Any]:
+    return state.snapshot()
+
+
+@app.get("/api/pool", dependencies=[Depends(require_token)])
+async def api_pool() -> dict[str, Any]:
+    return {"keys": state.pool.status()}
+
+
+@app.get("/api/pipelines", dependencies=[Depends(require_token)])
+async def api_pipelines(limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
+    return {"pipelines": state.orchestrator.list_pipelines(limit)}
+
+
+@app.get("/api/pipelines/{pipeline_id}", dependencies=[Depends(require_token)])
+async def api_pipeline(pipeline_id: str) -> dict[str, Any]:
+    pipeline = state.orchestrator.get_pipeline(pipeline_id)
+    if not pipeline:
+        raise HTTPException(404, "pipeline not found")
+    pipeline["reviews"] = state.db.list_reviews(pipeline_id)
+    pipeline["logs"] = state.db.list_pipeline_logs(pipeline_id)
+    return pipeline
+
+
+@app.post("/api/pipelines", dependencies=[Depends(require_token)])
+async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return await state.orchestrator.start_pipeline(payload.get("requirement") or payload.get("description", ""), payload.get("repo_path", ""), payload.get("test_command", "pytest"), payload.get("max_rounds", 3))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/tasks", dependencies=[Depends(require_token)])
+async def api_tasks(limit: int = Query(100, ge=1, le=1000)) -> dict[str, Any]:
+    return {"tasks": state.db.list_tasks(limit=limit)}
+
+
+@app.post("/api/tasks", dependencies=[Depends(require_token)])
+async def create_manual_task(payload: dict[str, Any]) -> dict[str, Any]:
+    return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")))
+
+
+@app.post("/api/slots/{slot_id}/command", dependencies=[Depends(require_token)])
+async def slot_command(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""))
+
+
+@app.post("/api/slots/{slot_id}/kill", dependencies=[Depends(require_token)])
+async def slot_kill(slot_id: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    slot = state.slots.get(slot_id)
+    if not slot or not slot.get("ws"):
+        raise HTTPException(404, "slot is offline")
+    task_id = (payload or {}).get("task_id") or slot.get("current_task_id")
+    if not task_id:
+        raise HTTPException(409, "slot has no active task")
+    await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": task_id}))
+    await state.broadcast({"type": "kill_requested", "slot_id": slot_id, "task_id": task_id})
+    return {"task_id": task_id, "status": "kill_requested"}
+
+
+@app.websocket("/ws/worker")
+async def worker_socket(ws: WebSocket):
+    token = ws.headers.get("authorization", "")
+    token = token[7:].strip() if token.lower().startswith("bearer ") else ws.query_params.get("token")
+    if not HUB_TOKEN:
+        await ws.close(code=4403, reason="HUB_TOKEN is not configured")
+        return
+    if token != HUB_TOKEN:
+        await ws.close(code=4401, reason="invalid HUB_TOKEN")
+        return
+    await ws.accept()
+    registered = None
+    try:
+        while True:
+            msg = await ws.receive_json()
+            if isinstance(msg, dict):
+                registered = await state.handle_worker_message(ws, msg, registered)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await state.disconnect_worker(ws, registered)
+
+
+@app.websocket("/ws/dashboard")
+async def dashboard_socket(ws: WebSocket):
+    token = ws.headers.get("authorization", "")
+    token = token[7:].strip() if token.lower().startswith("bearer ") else ws.query_params.get("token")
+    if not HUB_TOKEN:
+        await ws.close(code=4403, reason="HUB_TOKEN is not configured")
+        return
+    if token != HUB_TOKEN:
+        await ws.close(code=4401, reason="invalid HUB_TOKEN")
+        return
+    await ws.accept()
+    state.dashboard_clients.add(ws)
+    await ws.send_json(state.snapshot())
+    try:
+        while True:
+            msg = await ws.receive_json()
+            if not isinstance(msg, dict):
+                continue
+            event_type = msg.get("type")
+            if event_type == "start_pipeline":
+                try:
+                    await state.orchestrator.start_pipeline(msg.get("requirement") or msg.get("description", ""), msg.get("repo_path", ""), msg.get("test_command", "pytest"), msg.get("max_rounds", 3))
+                except Exception as exc:
+                    await ws.send_json({"type": "error", "error": str(exc)})
+            elif event_type == "run_command":
+                try:
+                    await state.dispatch_command(str(msg.get("slot_id", "")), str(msg.get("command", "")), str(msg.get("subdir", "")))
+                except HTTPException as exc:
+                    await ws.send_json({"type": "error", "status": exc.status_code, "error": exc.detail})
+            elif event_type == "kill_task":
+                slot_id = str(msg.get("slot_id", ""))
+                slot = state.slots.get(slot_id)
+                if slot and slot.get("ws"):
+                    await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": msg.get("task_id") or slot.get("current_task_id")}))
+            elif event_type == "refresh":
+                await ws.send_json(state.snapshot())
+    except WebSocketDisconnect:
+        pass
+    finally:
+        state.dashboard_clients.discard(ws)
+
+
+@app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
+async def chat_completions(request: Request):
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "request body must be JSON") from exc
+    if payload.get("stream"):
+        try:
+            handle = await state.pool.open_stream(payload)
+        except PoolCoolingError as exc:
+            return JSONResponse({"error": {"message": str(exc), "type": "rate_limit_error"}}, status_code=503, headers={"Retry-After": str(max(1, int(exc.retry_after)))})
+        except UpstreamError as exc:
+            return Response(content=exc.body, status_code=exc.status_code, media_type="application/json")
+        except PoolError as exc:
+            return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
+
+        async def stream():
+            async for chunk in state.pool.iter_stream(handle):
+                yield chunk
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    try:
+        _, headers, body = await state.pool.request_bytes(payload, method="POST", path="/v1/chat/completions", headers={"Accept": "application/json"})
+        return Response(content=body, media_type=headers.get("content-type", "application/json").split(";", 1)[0])
+    except UpstreamError as exc:
+        return Response(content=exc.body, status_code=exc.status_code, media_type="application/json")
+    except PoolCoolingError as exc:
+        return JSONResponse({"error": {"message": str(exc), "type": "rate_limit_error"}}, status_code=503, headers={"Retry-After": str(max(1, int(exc.retry_after)))})
+    except PoolError as exc:
+        return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
+
+
+@app.get("/v1/models", dependencies=[Depends(require_token)])
+async def models():
+    if not API_KEYS:
+        return {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model", "owned_by": "local"}]}
+    try:
+        _, headers, body = await state.pool.request_bytes(method="GET", path="/v1/models")
+        return Response(content=body, media_type=headers.get("content-type", "application/json").split(";", 1)[0])
+    except UpstreamError as exc:
+        return Response(content=exc.body, status_code=exc.status_code, media_type="application/json")
+    except PoolError as exc:
+        return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host=HOST, port=PORT)

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Start one local master and four cooperating Worker slots.
+
+The script intentionally uses subprocesses rather than threads. Each slot has a
+separate process and can be replaced later by a worker running on another
+computer without changing the master protocol.
+"""
+from __future__ import annotations
+
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+MASTER_DIR = ROOT / "master"
+WORKER_SCRIPT = ROOT / "worker" / "worker.py"
+
+
+def load_env() -> None:
+    """Match Master precedence: process environment, root .env, master/.env."""
+    for env_file in (ROOT / ".env", MASTER_DIR / ".env"):
+        if not env_file.is_file():
+            continue
+        for raw in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def main() -> int:
+    load_env()
+    token = os.getenv("HUB_TOKEN", "")
+    if not token:
+        print("HUB_TOKEN 未配置，请在项目根目录 .env 或 master/.env 中设置。", file=sys.stderr)
+        return 2
+    host = os.getenv("HOST", "127.0.0.1")
+    port = int(os.getenv("PORT", "8000"))
+    connect_host = os.getenv("MASTER_CONNECT_HOST", "127.0.0.1" if host in {"0.0.0.0", "::"} else host)
+    master_http = os.getenv("MASTER_HTTP_URL", f"http://{connect_host}:{port}")
+    worker_ws = os.getenv("MASTER_WORKER_WS", master_http.replace("http://", "ws://").replace("https://", "wss://") + "/ws/worker")
+    workspace = Path(os.getenv("LOCAL_WORKSPACE", str(ROOT))).expanduser().resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.setdefault("WORKSPACE_ROOT", str(workspace))
+    processes: list[subprocess.Popen[bytes]] = []
+
+    master_cmd = [sys.executable, "-m", "uvicorn", "master.main:app", "--host", host, "--port", str(port)]
+    print("启动 Master:", " ".join(master_cmd))
+    processes.append(subprocess.Popen(master_cmd, cwd=str(ROOT), env=env))
+    time.sleep(float(os.getenv("LOCAL_START_DELAY", "1.5")))
+
+    slots = [
+        ("local-planner-1", "planner"),
+        ("local-coder-1", "coder"),
+        ("local-coder-2", "coder"),
+        ("local-reviewer-1", "reviewer"),
+    ]
+    for slot_id, role in slots:
+        cmd = [sys.executable, str(WORKER_SCRIPT), "--master", worker_ws,
+               "--slot-id", slot_id, "--role", role, "--workspace", str(workspace),
+               "--host-name", socket.gethostname()]
+        print("启动 Worker:", " ".join(cmd))
+        processes.append(subprocess.Popen(cmd, cwd=str(ROOT), env=env))
+
+    def stop(*_: object) -> None:
+        print("正在停止本地 Master 和 Worker…")
+        for process in reversed(processes):
+            if process.poll() is None:
+                process.terminate()
+        deadline = time.time() + 5
+        for process in processes:
+            if process.poll() is None:
+                try:
+                    process.wait(timeout=max(0.1, deadline - time.time()))
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        while True:
+            dead = [p for p in processes if p.poll() is not None]
+            if dead:
+                return max((p.returncode or 0) for p in dead)
+            time.sleep(1)
+    except KeyboardInterrupt:
+        stop()
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
