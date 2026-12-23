@@ -150,6 +150,7 @@ class WorkerClient:
         subdir = str(message.get("subdir") or "")
         test_command = str(message.get("test_command") or (payload or {}).get("test_command") or "")
         max_rounds = int(message.get("max_rounds") or (payload or {}).get("max_rounds") or 3)
+        model = str(message.get("model") or (payload or {}).get("model") or "").strip() or None
         isolation_id = None
         if role.lower() == "coder" and isinstance(payload, dict):
             isolation_id = f"{payload.get('pipeline_id', 'pipeline')}-{(payload.get('subtask') or {}).get('subtask_id', task_id)}"
@@ -160,6 +161,7 @@ class WorkerClient:
         result = await self.agent_runner.run_agent(task_id, prompt, role=role, subdir=subdir,
                                                    test_command=test_command, max_rounds=max_rounds,
                                                    isolation_id=isolation_id,
+                                                   model=model,
                                                    callback=callback)
         status = str(result.get("status", "completed")).lower()
         exit_code = int(result.get("exit_code", 0) or 0)

@@ -39,7 +39,7 @@ class AgentRunner:
         self.token = token if token is not None else os.getenv("HUB_TOKEN", "")
         self.workspace_root = Path(workspace_root or os.getenv("WORKSPACE_ROOT", os.getcwd())).expanduser().resolve()
         self.workspace_root.mkdir(parents=True, exist_ok=True)
-        self.model = model or os.getenv("AGENT_MODEL", "gpt-4o-mini")
+        self.model = (model or os.getenv("AGENT_MODEL", "")).strip()
         self.max_output_chars = max(10_000, int(max_output_chars))
         self.backend = os.getenv("AGENT_BACKEND", os.getenv("AGENT_MODE", "api")).lower()
         self.cli = os.getenv("AGENT_CLI", "aider")
@@ -169,10 +169,39 @@ class AgentRunner:
             await asyncio.gather(*pumps, return_exceptions=True)
         return int(proc.returncode or 0)
 
-    async def _chat(self, messages: list[dict[str, str]]) -> str:
+    async def resolve_model(self, requested: str | None = None, role: str | None = None) -> str:
+        """Use an explicit model, configured AGENT_MODEL, or Master discovery."""
+        explicit = (requested or "").strip() or self.model
+        if explicit:
+            return explicit
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        payload = {"model": self.model, "messages": messages, "temperature": 0, "stream": False}
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                response = await client.get(f"{self.master_http_url}/v1/models", headers=headers,
+                                            params={"role": role} if role else {})
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(f"无法从 Master /v1/models 获取模型 ({type(exc).__name__})") from exc
+        # Master orders eligible providers and defaults. Avoid caching across
+        # tasks because a general slot can serve a different role each time.
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        excluded = ("embed", "rerank", "audio", "tts", "whisper", "moderation",
+                    "image", "dall-e", "transcri", "realtime", "speech", "video")
+        for row in rows if isinstance(rows, list) else []:
+            mid = row.get("id") if isinstance(row, dict) else None
+            if isinstance(mid, str) and mid.strip() and not any(word in mid.lower() for word in excluded):
+                return mid.strip()
+        raise RuntimeError(f"{role or 'Agent'} 暂无可用对话模型，请检查供应商、角色或 AGENT_MODEL")
+
+    async def _chat(self, messages: list[dict[str, str]], model: str | None = None, role: str | None = None) -> str:
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        if not ((model or "").strip() or self.model):
+            headers["X-Agent-Auto-Model"] = "1"
+        payload = {"model": await self.resolve_model(model, role), "messages": messages, "temperature": 0, "stream": False}
+        if role:
+            payload["role"] = str(role).lower()
+        async with httpx.AsyncClient(timeout=httpx.Timeout(400.0, connect=15.0)) as client:
             response = await client.post(f"{self.master_http_url}/v1/chat/completions", json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
@@ -209,6 +238,7 @@ class AgentRunner:
         test_command: str = "",
         max_rounds: int = 3,
         isolation_id: str | None = None,
+        model: str | None = None,
         callback: LogCallback | None = None,
     ) -> dict[str, Any]:
         """Run a bounded coding/review loop and return a small result object."""
@@ -243,7 +273,7 @@ class AgentRunner:
                 result.update(status="killed", rounds=round_no - 1)
                 break
             result["rounds"] = round_no
-            answer = await self._chat(history)
+            answer = await self._chat(history, model=model, role=role)
             await self._emit(callback, "agent", answer)
             parsed = self._extract_json(answer)
             actions = parsed if isinstance(parsed, list) else [parsed] if isinstance(parsed, dict) else []

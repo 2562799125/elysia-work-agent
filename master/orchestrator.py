@@ -62,6 +62,7 @@ class Orchestrator:
         repo_path: str,
         test_command: str = "pytest",
         max_rounds: int = 3,
+        model: str = "",
     ) -> dict[str, Any]:
         requirement = str(requirement or "").strip()
         if not requirement:
@@ -73,6 +74,7 @@ class Orchestrator:
             "repo_path": str(repo_path or ""),
             "test_command": str(test_command or "pytest"),
             "max_rounds": max(1, min(int(max_rounds or 3), 20)),
+            "model": str(model or "").strip(),
             "status": "planning",
             "created_at": time.time(),
             "updated_at": time.time(),
@@ -82,7 +84,10 @@ class Orchestrator:
         }
         async with self.lock:
             self.pipelines[pipeline_id] = pipeline
-            self.db.create_pipeline(pipeline["requirement"], pipeline["repo_path"], pipeline["test_command"], pipeline["max_rounds"], pipeline_id)
+            self.db.create_pipeline(
+                pipeline["requirement"], pipeline["repo_path"], pipeline["test_command"],
+                pipeline["max_rounds"], pipeline_id=pipeline_id, model=pipeline["model"],
+            )
             await self._emit_pipeline(pipeline)
             await self._assign_planner(pipeline)
         return self.public_pipeline(pipeline)
@@ -101,6 +106,7 @@ class Orchestrator:
             "requirement": pipeline["requirement"],
             "repo_path": pipeline["repo_path"],
             "test_command": pipeline["test_command"],
+            "model": pipeline.get("model", ""),
         }
         self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "planner", "slot_id": slots[0]["slot_id"]}
         if not await self.dispatch_agent(slots[0], task_id, "planner", payload):
@@ -262,6 +268,7 @@ class Orchestrator:
                 "requirement": pipeline["requirement"],
                 "repo_path": pipeline["repo_path"],
                 "test_command": pipeline["test_command"],
+                "model": pipeline.get("model", ""),
                 "feedback": subtask.get("review_feedback", ""),
             }
             self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "coder", "subtask_id": subtask["subtask_id"], "slot_id": slot["slot_id"]}
@@ -291,6 +298,7 @@ class Orchestrator:
                 "diff": subtask.get("diff", ""),
                 "test_output": subtask.get("test_output", ""),
                 "repo_path": pipeline["repo_path"],
+                "model": pipeline.get("model", ""),
             }
             self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "reviewer", "subtask_id": subtask["subtask_id"], "slot_id": slot["slot_id"]}
             if await self.dispatch_agent(slot, task_id, "reviewer", payload):

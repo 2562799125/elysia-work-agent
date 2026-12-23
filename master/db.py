@@ -1,115 +1,307 @@
-"""SQLite persistence for pipelines, subtasks, logs and review decisions."""
+"""SQLite persistence for pipelines, subtasks, logs, reviews, tasks and API providers."""
 from __future__ import annotations
-import json, os, sqlite3, threading, time, uuid
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterator, Mapping
 
 DEFAULT_PATH = Path(__file__).resolve().parent / "data" / "master.db"
+
+
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+
 
 class Database:
     def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
         raw = path or os.getenv("DB_PATH") or os.getenv("MASTER_DB") or DEFAULT_PATH
-        self.path = Path(raw).expanduser(); self.path.parent.mkdir(parents=True, exist_ok=True); self._lock = threading.RLock(); self.init()
-    def _connect(self):
-        c = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False); c.row_factory = sqlite3.Row; c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA foreign_keys=ON"); return c
-    def init(self):
-        with self._lock, self._connect() as c:
-            c.executescript('''
-            CREATE TABLE IF NOT EXISTS pipelines (pipeline_id TEXT PRIMARY KEY, requirement TEXT NOT NULL, repo_path TEXT NOT NULL, test_command TEXT NOT NULL DEFAULT '', max_rounds INTEGER NOT NULL DEFAULT 3, status TEXT NOT NULL DEFAULT 'queued', planner_slot TEXT, plan_json TEXT, error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL);
-            CREATE INDEX IF NOT EXISTS idx_pipelines_created ON pipelines(created_at DESC);
-            CREATE TABLE IF NOT EXISTS subtasks (subtask_id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES pipelines(pipeline_id) ON DELETE CASCADE, title TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '[]', acceptance TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'coder', status TEXT NOT NULL DEFAULT 'queued', round INTEGER NOT NULL DEFAULT 0, assigned_slot TEXT, workdir TEXT, command TEXT, test_output TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL);
-            CREATE INDEX IF NOT EXISTS idx_subtasks_pipeline ON subtasks(pipeline_id, created_at);
-            CREATE TABLE IF NOT EXISTS pipeline_logs (log_id INTEGER PRIMARY KEY AUTOINCREMENT, pipeline_id TEXT, subtask_id TEXT, slot_id TEXT, stream TEXT NOT NULL DEFAULT 'stdout', line TEXT NOT NULL, created_at REAL NOT NULL);
-            CREATE INDEX IF NOT EXISTS idx_pipeline_logs_lookup ON pipeline_logs(pipeline_id, subtask_id, log_id);
-            CREATE TABLE IF NOT EXISTS reviews (review_id INTEGER PRIMARY KEY AUTOINCREMENT, pipeline_id TEXT NOT NULL REFERENCES pipelines(pipeline_id) ON DELETE CASCADE, subtask_id TEXT REFERENCES subtasks(subtask_id) ON DELETE CASCADE, round INTEGER NOT NULL DEFAULT 0, decision TEXT NOT NULL, feedback TEXT NOT NULL DEFAULT '', raw TEXT, created_at REAL NOT NULL);
-            CREATE INDEX IF NOT EXISTS idx_reviews_subtask ON reviews(subtask_id, round);
-            CREATE TABLE IF NOT EXISTS tasks (task_id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, subdir TEXT NOT NULL DEFAULT '', command TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', exit_code INTEGER, created_at REAL NOT NULL, started_at REAL, finished_at REAL, duration_ms INTEGER, error TEXT);
-            CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
-            ''')
+        self.path = Path(raw).expanduser()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self.init()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        # sqlite3's own context manager commits or rolls back but does not close.
+        with closing(sqlite3.connect(str(self.path), timeout=30)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            yield conn
+
+    def init(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS pipelines (
+                    pipeline_id TEXT PRIMARY KEY, requirement TEXT NOT NULL,
+                    repo_path TEXT NOT NULL, test_command TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '', max_rounds INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    planner_slot TEXT, plan_json TEXT, error TEXT,
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pipelines_created ON pipelines(created_at DESC);
+                CREATE TABLE IF NOT EXISTS subtasks (
+                    subtask_id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES pipelines(pipeline_id) ON DELETE CASCADE,
+                    title TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '[]', acceptance TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'coder', status TEXT NOT NULL DEFAULT 'queued', round INTEGER NOT NULL DEFAULT 0,
+                    assigned_slot TEXT, workdir TEXT, command TEXT, test_output TEXT,
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_subtasks_pipeline ON subtasks(pipeline_id, created_at);
+                CREATE TABLE IF NOT EXISTS pipeline_logs (
+                    log_id INTEGER PRIMARY KEY AUTOINCREMENT, pipeline_id TEXT, subtask_id TEXT,
+                    slot_id TEXT, stream TEXT NOT NULL DEFAULT 'stdout', line TEXT NOT NULL, created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pipeline_logs_lookup ON pipeline_logs(pipeline_id, subtask_id, log_id);
+                CREATE TABLE IF NOT EXISTS reviews (
+                    review_id INTEGER PRIMARY KEY AUTOINCREMENT, pipeline_id TEXT NOT NULL REFERENCES pipelines(pipeline_id) ON DELETE CASCADE,
+                    subtask_id TEXT REFERENCES subtasks(subtask_id) ON DELETE CASCADE, round INTEGER NOT NULL DEFAULT 0,
+                    decision TEXT NOT NULL, feedback TEXT NOT NULL DEFAULT '', raw TEXT, created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reviews_subtask ON reviews(subtask_id, round);
+                CREATE TABLE IF NOT EXISTS tasks (
+                    task_id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, subdir TEXT NOT NULL DEFAULT '', command TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued', exit_code INTEGER, created_at REAL NOT NULL,
+                    started_at REAL, finished_at REAL, duration_ms INTEGER, error TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
+                CREATE TABLE IF NOT EXISTS providers (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    base_url TEXT NOT NULL,
+                    api_key TEXT NOT NULL,
+                    default_model TEXT NOT NULL DEFAULT '',
+                    models_json TEXT NOT NULL DEFAULT '[]',
+                    role_scope TEXT NOT NULL DEFAULT 'all',
+                    priority INTEGER NOT NULL DEFAULT 100,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_providers_enabled_priority ON providers(enabled, priority, name);
+                """
+            )
+            conn.execute("BEGIN IMMEDIATE")
+            pipeline_columns = {row[1] for row in conn.execute("PRAGMA table_info(pipelines)").fetchall()}
+            if "model" not in pipeline_columns:
+                conn.execute("ALTER TABLE pipelines ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+            # Version 1 imports legacy keys once. Deleting the final provider
+            # from the UI must not resurrect credentials on the next restart.
+            if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+                self._seed_env_providers(conn)
+                if conn.execute("SELECT 1 FROM providers LIMIT 1").fetchone():
+                    conn.execute("PRAGMA user_version=1")
+
+    def _seed_env_providers(self, conn: sqlite3.Connection) -> None:
+        if conn.execute("SELECT 1 FROM providers LIMIT 1").fetchone():
+            return
+        raw_keys = os.getenv("API_KEYS") or os.getenv("DEEPSEEK_KEYS") or ""
+        base_url = (os.getenv("API_BASE_URL") or os.getenv("DEEPSEEK_BASE_URL") or "").strip()
+        keys = dict.fromkeys(key.strip() for key in raw_keys.split(",") if key.strip())
+        if not keys or not base_url:
+            return
+        now = time.time()
+        default_model = os.getenv("AGENT_MODEL", "").strip()
+        for index, api_key in enumerate(keys, 1):
+            provider_id = f"env-{index}"
+            name = f"环境配置 {index}"
+            conn.execute(
+                """INSERT OR IGNORE INTO providers
+                   (id,name,base_url,api_key,default_model,models_json,role_scope,priority,enabled,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (provider_id, name, base_url.rstrip("/"), api_key, default_model, "[]", "all", 100, 1, now, now),
+            )
+
     @staticmethod
-    def _decode(row):
-        if row is None: return None
-        row = dict(row)
-        if 'files_json' in row:
-            try: row['files'] = json.loads(row.pop('files_json'))
-            except Exception: row['files'] = []
-        if row.get('plan_json'):
-            try: row['plan'] = json.loads(row['plan_json'])
-            except Exception: row['plan'] = row['plan_json']
-        return row
-    def create_pipeline(self, requirement, repo_path=None, test_command='', max_rounds=3, pipeline_id=None):
+    def _decode(row: sqlite3.Row | Mapping[str, Any] | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        result = dict(row)
+        if "files_json" in result:
+            try:
+                result["files"] = json.loads(result.pop("files_json"))
+            except Exception:
+                result["files"] = []
+        if result.get("plan_json"):
+            try:
+                result["plan"] = json.loads(result["plan_json"])
+            except Exception:
+                result["plan"] = result["plan_json"]
+        if "models_json" in result:
+            try:
+                result["models"] = json.loads(result["models_json"] or "[]")
+            except Exception:
+                result["models"] = []
+        if "enabled" in result:
+            result["enabled"] = bool(result["enabled"])
+        return result
+
+    # ----- Provider CRUD -----
+    def create_provider(self, provider: Mapping[str, Any] | None = None, **fields: Any) -> str:
+        data = dict(provider or {})
+        data.update(fields)
+        provider_id = str(data.get("id") or uuid.uuid4().hex)
+        name = str(data.get("name") or provider_id)
+        base_url = str(data.get("base_url") or "").strip().rstrip("/")
+        api_key = str(data.get("api_key") or "").strip()
+        if not base_url or not api_key:
+            raise ValueError("provider name, base_url and api_key are required")
+        now = time.time()
+        models = data.get("models", data.get("models_json", []))
+        if isinstance(models, str):
+            try:
+                models = json.loads(models)
+            except Exception:
+                models = [models] if models else []
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO providers
+                   (id,name,base_url,api_key,default_model,models_json,role_scope,priority,enabled,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (provider_id, name, base_url, api_key, str(data.get("default_model") or ""),
+                 _json(list(models or [])), str(data.get("role_scope") or "all"), int(data.get("priority", 100)),
+                 1 if data.get("enabled", True) else 0, now, now),
+            )
+        return provider_id
+
+    def get_provider(self, provider_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            return self._decode(conn.execute("SELECT * FROM providers WHERE id=?", (provider_id,)).fetchone())
+
+    def list_providers(self, enabled_only: bool = False) -> list[dict[str, Any]]:
+        query = "SELECT * FROM providers"
+        if enabled_only:
+            query += " WHERE enabled=1"
+        query += " ORDER BY priority ASC, name COLLATE NOCASE ASC, id ASC"
+        with self._lock, self._connect() as conn:
+            return [self._decode(row) for row in conn.execute(query).fetchall()]
+
+    def update_provider(self, provider_id: str | Mapping[str, Any], **fields: Any) -> dict[str, Any] | None:
+        if isinstance(provider_id, Mapping):
+            data = dict(provider_id)
+            provider_id = str(data.pop("id"))
+            fields = {**data, **fields}
+        allowed = {"name", "base_url", "api_key", "default_model", "models_json", "models", "role_scope", "priority", "enabled"}
+        values: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed:
+                continue
+            if key == "models":
+                if isinstance(value, str):
+                    try:
+                        value = json.loads(value)
+                    except Exception:
+                        value = [value] if value else []
+                key, value = "models_json", _json(list(value or []))
+            elif key == "models_json" and not isinstance(value, str):
+                value = _json(value)
+            elif key == "enabled":
+                value = 1 if value else 0
+            elif key == "base_url":
+                value = str(value).strip().rstrip("/")
+            values[key] = value
+        if not values:
+            return self.get_provider(str(provider_id))
+        values["updated_at"] = time.time()
+        assignments = ", ".join(f"{key}=?" for key in values)
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE providers SET {assignments} WHERE id=?", [*values.values(), str(provider_id)])
+        return self.get_provider(str(provider_id))
+
+    def delete_provider(self, provider_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute("DELETE FROM providers WHERE id=?", (provider_id,))
+            return cursor.rowcount > 0
+
+    def set_provider_enabled(self, provider_id: str, enabled: bool) -> dict[str, Any] | None:
+        return self.update_provider(provider_id, enabled=enabled)
+
+    # ----- Existing pipeline/task CRUD -----
+    def create_pipeline(self, requirement, repo_path=None, test_command="", max_rounds=3, pipeline_id=None, model=""):
         if isinstance(requirement, dict):
-            data = requirement; pipeline_id = data.get('pipeline_id') or pipeline_id; repo_path = data.get('repo_path', ''); test_command = data.get('test_command', ''); max_rounds = data.get('max_rounds', 3); requirement = data.get('requirement', data.get('description', ''))
+            data = requirement; pipeline_id = data.get("pipeline_id") or pipeline_id; repo_path = data.get("repo_path", ""); test_command = data.get("test_command", ""); max_rounds = data.get("max_rounds", 3); model = data.get("model", model); requirement = data.get("requirement", data.get("description", ""))
         pid = pipeline_id or uuid.uuid4().hex; now = time.time()
-        with self._lock, self._connect() as c: c.execute("INSERT INTO pipelines VALUES (?,?,?,?,?,'queued',NULL,NULL,NULL,?,?)", (pid, requirement, repo_path, test_command, max(0,int(max_rounds)), now, now))
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO pipelines (pipeline_id,requirement,repo_path,test_command,model,max_rounds,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'queued',?,?)", (pid, requirement, repo_path, test_command, str(model or ""), max(0,int(max_rounds)), now, now))
         return pid
+
     def get_pipeline(self, pipeline_id, include_subtasks=True):
-        with self._lock, self._connect() as c:
-            row = self._decode(c.execute("SELECT * FROM pipelines WHERE pipeline_id=?",(pipeline_id,)).fetchone())
+        with self._lock, self._connect() as conn:
+            row = self._decode(conn.execute("SELECT * FROM pipelines WHERE pipeline_id=?", (pipeline_id,)).fetchone())
             if row and include_subtasks:
-                row['subtasks'] = [self._decode(x) for x in c.execute("SELECT * FROM subtasks WHERE pipeline_id=? ORDER BY created_at",(pipeline_id,)).fetchall()]
-                row['reviews'] = [dict(x) for x in c.execute("SELECT * FROM reviews WHERE pipeline_id=? ORDER BY review_id",(pipeline_id,)).fetchall()]
+                row["subtasks"] = [self._decode(x) for x in conn.execute("SELECT * FROM subtasks WHERE pipeline_id=? ORDER BY created_at", (pipeline_id,)).fetchall()]
+                row["reviews"] = [dict(x) for x in conn.execute("SELECT * FROM reviews WHERE pipeline_id=? ORDER BY review_id", (pipeline_id,)).fetchall()]
             return row
+
     def list_pipelines(self, limit=100):
-        with self._lock, self._connect() as c: return [self._decode(x) for x in c.execute("SELECT * FROM pipelines ORDER BY created_at DESC LIMIT ?",(max(1,min(int(limit),1000)),)).fetchall()]
+        with self._lock, self._connect() as conn: return [self._decode(x) for x in conn.execute("SELECT * FROM pipelines ORDER BY created_at DESC LIMIT ?", (max(1,min(int(limit),1000)),)).fetchall()]
+
     def update_pipeline(self, pipeline_id, **fields):
         if isinstance(pipeline_id, dict):
-            data = pipeline_id; pipeline_id = data.get('pipeline_id'); fields = {**data, **fields}; fields.pop('pipeline_id', None)
-        allowed={'requirement','repo_path','test_command','max_rounds','status','planner_slot','plan_json','error'}; vals={k:(_json(v) if k=='plan_json' and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals['updated_at']=time.time()
-        with self._lock, self._connect() as c: c.execute(f"UPDATE pipelines SET {', '.join(k+'=?' for k in vals)} WHERE pipeline_id=?", [*vals.values(),pipeline_id])
+            data = pipeline_id; pipeline_id = data.get("pipeline_id"); fields = {**data, **fields}; fields.pop("pipeline_id", None)
+        allowed={"requirement","repo_path","test_command","model","max_rounds","status","planner_slot","plan_json","error"}; vals={k:(_json(v) if k=="plan_json" and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
+        with self._lock, self._connect() as conn: conn.execute(f"UPDATE pipelines SET {', '.join(k+'=?' for k in vals)} WHERE pipeline_id=?", [*vals.values(),pipeline_id])
         return self.get_pipeline(pipeline_id,False)
-    def create_subtask(self,pipeline_id,title=None,files=None,acceptance='',role='coder',subtask_id=None):
+
+    def create_subtask(self,pipeline_id,title=None,files=None,acceptance="",role="coder",subtask_id=None):
         if isinstance(pipeline_id, dict):
-            data = pipeline_id; subtask_id = data.get('subtask_id') or subtask_id; title = data.get('title', ''); files = data.get('files', files); acceptance = data.get('acceptance', acceptance); role = data.get('role', role); pipeline_id = data.get('pipeline_id')
+            data = pipeline_id; subtask_id=data.get("subtask_id") or subtask_id; title=data.get("title",""); files=data.get("files",files); acceptance=data.get("acceptance",acceptance); role=data.get("role",role); pipeline_id=data.get("pipeline_id")
         sid=subtask_id or uuid.uuid4().hex; now=time.time()
-        with self._lock, self._connect() as c: c.execute("INSERT INTO subtasks VALUES (?,?,?,?,? ,?,'queued',0,NULL,NULL,NULL,NULL,?,?)",(sid,pipeline_id,title,_json(list(files or [])),acceptance,role,now,now))
+        with self._lock, self._connect() as conn: conn.execute("INSERT INTO subtasks VALUES (?,?,?,?,? ,?,'queued',0,NULL,NULL,NULL,NULL,?,?)",(sid,pipeline_id,title,_json(list(files or [])),acceptance,role,now,now))
         return sid
-    def get_subtask(self, sid):
-        with self._lock, self._connect() as c: return self._decode(c.execute("SELECT * FROM subtasks WHERE subtask_id=?",(sid,)).fetchone())
+
+    def get_subtask(self,sid):
+        with self._lock, self._connect() as conn: return self._decode(conn.execute("SELECT * FROM subtasks WHERE subtask_id=?",(sid,)).fetchone())
     def list_subtasks(self,pipeline_id):
-        with self._lock, self._connect() as c: return [self._decode(x) for x in c.execute("SELECT * FROM subtasks WHERE pipeline_id=? ORDER BY created_at",(pipeline_id,)).fetchall()]
+        with self._lock, self._connect() as conn: return [self._decode(x) for x in conn.execute("SELECT * FROM subtasks WHERE pipeline_id=? ORDER BY created_at",(pipeline_id,)).fetchall()]
     def update_subtask(self,sid,**fields):
-        if isinstance(sid, dict):
-            data = sid; sid = data.get('subtask_id'); fields = {**data, **fields}; fields.pop('subtask_id', None); fields.pop('pipeline_id', None)
-        allowed={'title','files_json','acceptance','role','status','round','assigned_slot','workdir','command','test_output'}; vals={k:(_json(v) if k=='files_json' and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals['updated_at']=time.time()
-        with self._lock, self._connect() as c: c.execute(f"UPDATE subtasks SET {', '.join(k+'=?' for k in vals)} WHERE subtask_id=?",[*vals.values(),sid])
+        if isinstance(sid,dict):
+            data=sid; sid=data.get("subtask_id"); fields={**data,**fields}; fields.pop("subtask_id",None); fields.pop("pipeline_id",None)
+        allowed={"title","files_json","acceptance","role","status","round","assigned_slot","workdir","command","test_output"}; vals={k:(_json(v) if k=="files_json" and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
+        with self._lock, self._connect() as conn: conn.execute(f"UPDATE subtasks SET {', '.join(k+'=?' for k in vals)} WHERE subtask_id=?",[*vals.values(),sid])
         return self.get_subtask(sid)
-    def append_log(self,pipeline_id=None,subtask_id=None,slot_id=None,stream='stdout',line=''):
-        with self._lock, self._connect() as c: return c.execute("INSERT INTO pipeline_logs(pipeline_id,subtask_id,slot_id,stream,line,created_at) VALUES(?,?,?,?,?,?)",(pipeline_id,subtask_id,slot_id,stream,str(line),time.time())).lastrowid
+    def append_log(self,pipeline_id=None,subtask_id=None,slot_id=None,stream="stdout",line=""):
+        with self._lock, self._connect() as conn: return conn.execute("INSERT INTO pipeline_logs(pipeline_id,subtask_id,slot_id,stream,line,created_at) VALUES(?,?,?,?,?,?)",(pipeline_id,subtask_id,slot_id,stream,str(line),time.time())).lastrowid
     def get_logs(self,pipeline_id=None,subtask_id=None,limit=5000):
         clauses=[]; args=[]
-        if pipeline_id is not None: clauses.append('pipeline_id=?'); args.append(pipeline_id)
-        if subtask_id is not None: clauses.append('subtask_id=?'); args.append(subtask_id)
-        where=' WHERE '+ ' AND '.join(clauses) if clauses else ''
-        with self._lock, self._connect() as c: return [dict(x) for x in c.execute(f"SELECT * FROM pipeline_logs{where} ORDER BY log_id LIMIT ?",[*args,max(1,int(limit))]).fetchall()]
+        if pipeline_id is not None: clauses.append("pipeline_id=?"); args.append(pipeline_id)
+        if subtask_id is not None: clauses.append("subtask_id=?"); args.append(subtask_id)
+        where=" WHERE "+" AND ".join(clauses) if clauses else ""
+        with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute(f"SELECT * FROM pipeline_logs{where} ORDER BY log_id LIMIT ?",[*args,max(1,int(limit))]).fetchall()]
     list_logs = get_logs
     list_pipeline_logs = get_logs
-    def add_review(self,pipeline_id,subtask_id=None,round=0,decision='REJECT',feedback='',raw=None):
-        if isinstance(pipeline_id, dict):
-            data = pipeline_id; subtask_id = data.get('subtask_id'); round = data.get('round', data.get('attempt', 0)); decision = data.get('decision', decision); feedback = data.get('feedback', feedback); raw = data.get('raw', raw); pipeline_id = data.get('pipeline_id')
-        with self._lock, self._connect() as c: return c.execute("INSERT INTO reviews(pipeline_id,subtask_id,round,decision,feedback,raw,created_at) VALUES(?,?,?,?,?,?,?)",(pipeline_id,subtask_id,round,decision,feedback,_json(raw) if raw is not None else None,time.time())).lastrowid
+    def add_review(self,pipeline_id,subtask_id=None,round=0,decision="REJECT",feedback="",raw=None):
+        if isinstance(pipeline_id,dict):
+            data=pipeline_id; subtask_id=data.get("subtask_id"); round=data.get("round",data.get("attempt",0)); decision=data.get("decision",decision); feedback=data.get("feedback",feedback); raw=data.get("raw",raw); pipeline_id=data.get("pipeline_id")
+        with self._lock, self._connect() as conn: return conn.execute("INSERT INTO reviews(pipeline_id,subtask_id,round,decision,feedback,raw,created_at) VALUES(?,?,?,?,?,?,?)",(pipeline_id,subtask_id,round,decision,feedback,_json(raw) if raw is not None else None,time.time())).lastrowid
     def list_reviews(self,pipeline_id=None,subtask_id=None):
         clauses=[]; args=[]
-        if pipeline_id is not None: clauses.append('pipeline_id=?'); args.append(pipeline_id)
-        if subtask_id is not None: clauses.append('subtask_id=?'); args.append(subtask_id)
-        where=' WHERE '+ ' AND '.join(clauses) if clauses else ''
-        with self._lock, self._connect() as c: return [dict(x) for x in c.execute(f"SELECT * FROM reviews{where} ORDER BY review_id",args).fetchall()]
-    def create_task(self,slot_id,command,subdir='',task_id=None,status='queued'):
-        tid=task_id or uuid.uuid4().hex; now=time.time(); started=now if status in {'running','busy'} else None
-        with self._lock, self._connect() as c: c.execute("INSERT INTO tasks(task_id,slot_id,subdir,command,status,created_at,started_at) VALUES(?,?,?,?,?,?,?)",(tid,slot_id,subdir,command,status,now,started))
+        if pipeline_id is not None: clauses.append("pipeline_id=?"); args.append(pipeline_id)
+        if subtask_id is not None: clauses.append("subtask_id=?"); args.append(subtask_id)
+        where=" WHERE "+" AND ".join(clauses) if clauses else ""
+        with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute(f"SELECT * FROM reviews{where} ORDER BY review_id",args).fetchall()]
+    def create_task(self,slot_id,command,subdir="",task_id=None,status="queued"):
+        tid=task_id or uuid.uuid4().hex; now=time.time(); started=now if status in {"running","busy"} else None
+        with self._lock, self._connect() as conn: conn.execute("INSERT INTO tasks(task_id,slot_id,subdir,command,status,created_at,started_at) VALUES(?,?,?,?,?,?,?)",(tid,slot_id,subdir,command,status,now,started))
         return tid
     def get_task(self,tid):
-        with self._lock, self._connect() as c:
-            x=c.execute("SELECT * FROM tasks WHERE task_id=?",(tid,)).fetchone(); return dict(x) if x else None
+        with self._lock, self._connect() as conn:
+            row=conn.execute("SELECT * FROM tasks WHERE task_id=?",(tid,)).fetchone(); return dict(row) if row else None
     def list_tasks(self,limit=100):
-        with self._lock, self._connect() as c: return [dict(x) for x in c.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?",(max(1,min(int(limit),1000)),)).fetchall()]
+        with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?",(max(1,min(int(limit),1000)),)).fetchall()]
     def update_task(self,tid,**fields):
-        allowed={'status','exit_code','started_at','finished_at','duration_ms','error'}; vals={k:v for k,v in fields.items() if k in allowed}
-        if 'finished_at' in vals and 'duration_ms' not in vals:
+        allowed={"status","exit_code","started_at","finished_at","duration_ms","error"}; vals={k:v for k,v in fields.items() if k in allowed}
+        if "finished_at" in vals and "duration_ms" not in vals:
             old=self.get_task(tid)
-            if old and old.get('started_at'): vals['duration_ms']=max(0,int((float(vals['finished_at'])-float(old['started_at']))*1000))
+            if old and old.get("started_at"): vals["duration_ms"]=max(0,int((float(vals["finished_at"])-float(old["started_at"]))*1000))
         if vals:
-            with self._lock, self._connect() as c: c.execute(f"UPDATE tasks SET {', '.join(k+'=?' for k in vals)} WHERE task_id=?",[*vals.values(),tid])
+            with self._lock, self._connect() as conn: conn.execute(f"UPDATE tasks SET {', '.join(k+'=?' for k in vals)} WHERE task_id=?",[*vals.values(),tid])
         return self.get_task(tid)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import time
 import uuid
@@ -13,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -64,7 +66,10 @@ def iso_now() -> str:
 class HubState:
     def __init__(self) -> None:
         self.db = Database(DB_PATH)
-        self.pool = KeyPool(API_KEYS, API_BASE_URL, cooldown_seconds=60.0)
+        # The SQLite-backed provider loader makes CRUD changes effective on the
+        # next request without restarting Master. The constructor remains
+        # compatible with the legacy API_KEYS/API_BASE_URL fallback.
+        self.pool = KeyPool(db=self.db, keys=API_KEYS, base_url=API_BASE_URL, cooldown_seconds=60.0)
         self.slots: dict[str, dict[str, Any]] = {}
         self.dashboard_clients: set[WebSocket] = set()
         self.lock = asyncio.Lock()
@@ -87,11 +92,13 @@ class HubState:
         return values
 
     def snapshot(self) -> dict[str, Any]:
+        providers = self.pool.status()
         return {
             "type": "snapshot",
             "slots": [self.public_slot(x) for x in self.slots.values()],
-            "keys": self.pool.status(),
-            "pool": self.pool.status(),
+            "keys": providers,
+            "pool": providers,
+            "providers": providers,
             "pipelines": self.orchestrator.list_pipelines(100),
         }
 
@@ -327,7 +334,154 @@ async def api_status() -> dict[str, Any]:
 
 @app.get("/api/pool", dependencies=[Depends(require_token)])
 async def api_pool() -> dict[str, Any]:
-    return {"keys": state.pool.status()}
+    providers = state.pool.status()
+    return {"keys": providers, "providers": providers}
+
+
+def public_provider(provider: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return provider metadata without ever exposing its API key."""
+    if not provider:
+        return provider
+    item = dict(provider)
+    secret = str(item.pop("api_key", "") or "")
+    item["masked_key"] = state.pool._mask(secret) if secret else ""
+    item["has_api_key"] = bool(secret)
+    item.pop("models_json", None)
+    return item
+
+
+def checked_credentials(payload: dict[str, Any], stored: dict[str, Any] | None) -> tuple[str, str]:
+    current = stored or {}
+    value = payload.get("base_url", current.get("base_url"))
+    if not isinstance(value, str):
+        raise HTTPException(400, "请填写 Base URL")
+    base_url = value.strip().rstrip("/")
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL as exc:
+        raise HTTPException(400, "Base URL 格式无效") from exc
+    if (url.scheme not in {"http", "https"} or not url.host or url.userinfo
+            or url.query or url.fragment or any(c.isspace() for c in base_url)):
+        raise HTTPException(400, "请使用不含账号、查询和片段的 HTTP(S) 地址")
+
+    key = payload.get("api_key") or ""
+    if not isinstance(key, str):
+        raise HTTPException(400, "API Key 格式无效")
+    key = key.strip()
+    if not key and stored:
+        if KeyPool._normalise_base(stored["base_url"]) != KeyPool._normalise_base(base_url):
+            raise HTTPException(400, "更换 Base URL 后请重新输入 API Key")
+        key = stored["api_key"]
+    if not key or not key.isascii() or not key.isprintable() or " " in key:
+        raise HTTPException(400, "请填写有效的 API Key")
+    return base_url, key
+
+
+def provider_fields(payload: dict[str, Any], stored: dict[str, Any] | None = None) -> dict[str, Any]:
+    base_url, key = checked_credentials(payload, stored)
+    fields: dict[str, Any] = {"base_url": base_url, "api_key": key}
+    if stored and (key != stored["api_key"] or
+                   KeyPool._normalise_base(base_url) != KeyPool._normalise_base(stored["base_url"])):
+        fields.update(models=[], default_model="")
+    for name in ("name", "default_model", "role_scope"):
+        if name in payload:
+            if not isinstance(payload[name], str):
+                raise HTTPException(400, f"{name} 必须是字符串")
+            fields[name] = payload[name].strip()
+    if fields.get("name", (stored or {}).get("name", "")) == "":
+        raise HTTPException(400, "请填写供应商名称")
+    if fields.get("role_scope", "all") not in {"all", "planner", "coder", "reviewer"}:
+        raise HTTPException(400, "无效的角色范围")
+    if "priority" in payload:
+        priority = payload["priority"]
+        if type(priority) is not int or not -(2**31) <= priority < 2**31:
+            raise HTTPException(400, "优先级必须为整数")
+        fields["priority"] = priority
+    if "enabled" in payload:
+        if not isinstance(payload["enabled"], bool):
+            raise HTTPException(400, "enabled 必须为布尔值")
+        fields["enabled"] = payload["enabled"]
+    if "models" in payload or "models_json" in payload:
+        models = payload.get("models", payload.get("models_json"))
+        if isinstance(models, str):
+            try:
+                models = json.loads(models)
+            except ValueError as exc:
+                raise HTTPException(400, "模型列表格式无效") from exc
+        if not isinstance(models, list) or any(not isinstance(m, str) for m in models):
+            raise HTTPException(400, "模型列表必须为字符串数组")
+        fields["models"] = list(dict.fromkeys(m.strip() for m in models if m.strip()))
+    return fields
+
+
+def require_provider(provider_id: str) -> dict[str, Any]:
+    item = state.db.get_provider(provider_id)
+    if not item:
+        raise HTTPException(404, "provider not found")
+    return item
+
+
+async def providers_updated() -> None:
+    await state.broadcast({"type": "providers_updated", "providers": state.pool.status()})
+
+
+@app.get("/api/providers", dependencies=[Depends(require_token)])
+async def list_providers() -> dict[str, Any]:
+    return {"providers": [public_provider(item) for item in state.db.list_providers()]}
+
+
+@app.get("/api/providers/{provider_id}", dependencies=[Depends(require_token)])
+async def get_provider(provider_id: str) -> dict[str, Any]:
+    return {"provider": public_provider(require_provider(provider_id))}
+
+
+@app.post("/api/providers", dependencies=[Depends(require_token)])
+async def create_provider(payload: dict[str, Any]) -> dict[str, Any]:
+    provider_id = state.db.create_provider(provider_fields(payload))
+    await providers_updated()
+    return {"provider": public_provider(state.db.get_provider(provider_id))}
+
+
+@app.put("/api/providers/{provider_id}", dependencies=[Depends(require_token)])
+@app.patch("/api/providers/{provider_id}", dependencies=[Depends(require_token)])
+async def update_provider(provider_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    fields = provider_fields(payload, require_provider(provider_id))
+    provider = state.db.update_provider(provider_id, **fields)
+    await providers_updated()
+    return {"provider": public_provider(provider)}
+
+
+@app.delete("/api/providers/{provider_id}", dependencies=[Depends(require_token)])
+async def delete_provider(provider_id: str) -> dict[str, Any]:
+    if not state.db.delete_provider(provider_id):
+        raise HTTPException(404, "provider not found")
+    await providers_updated()
+    return {"ok": True, "id": provider_id}
+
+
+@app.post("/api/providers/{provider_id}/toggle", dependencies=[Depends(require_token)])
+async def toggle_provider(provider_id: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    current = require_provider(provider_id)
+    enabled = (payload or {}).get("enabled", not current["enabled"])
+    if not isinstance(enabled, bool):
+        raise HTTPException(400, "enabled 必须为布尔值")
+    provider = state.db.set_provider_enabled(provider_id, enabled)
+    await providers_updated()
+    return {"provider": public_provider(provider)}
+
+
+@app.post("/api/providers/probe", dependencies=[Depends(require_token)])
+async def probe_provider(payload: dict[str, Any]) -> dict[str, Any]:
+    provider_id = payload.get("provider_id") or payload.get("id")
+    stored = require_provider(str(provider_id)) if provider_id else None
+    base_url, key = checked_credentials(payload, stored)
+    # A draft must not overwrite the model catalogue of the saved provider.
+    if (not stored or key != stored["api_key"] or
+            KeyPool._normalise_base(base_url) != KeyPool._normalise_base(stored["base_url"])):
+        return await state.pool.probe_provider(base_url, key)
+    result = await state.pool.probe_saved(stored)
+    await providers_updated()
+    return {**result, "provider": public_provider(state.db.get_provider(stored["id"]))}
 
 
 @app.get("/api/pipelines", dependencies=[Depends(require_token)])
@@ -348,7 +502,13 @@ async def api_pipeline(pipeline_id: str) -> dict[str, Any]:
 @app.post("/api/pipelines", dependencies=[Depends(require_token)])
 async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
     try:
-        return await state.orchestrator.start_pipeline(payload.get("requirement") or payload.get("description", ""), payload.get("repo_path", ""), payload.get("test_command", "pytest"), payload.get("max_rounds", 3))
+        return await state.orchestrator.start_pipeline(
+            payload.get("requirement") or payload.get("description", ""),
+            payload.get("repo_path", ""),
+            payload.get("test_command", "pytest"),
+            payload.get("max_rounds", 3),
+            payload.get("model", ""),
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -425,7 +585,7 @@ async def dashboard_socket(ws: WebSocket):
             event_type = msg.get("type")
             if event_type == "start_pipeline":
                 try:
-                    await state.orchestrator.start_pipeline(msg.get("requirement") or msg.get("description", ""), msg.get("repo_path", ""), msg.get("test_command", "pytest"), msg.get("max_rounds", 3))
+                    await state.orchestrator.start_pipeline(msg.get("requirement") or msg.get("description", ""), msg.get("repo_path", ""), msg.get("test_command", "pytest"), msg.get("max_rounds", 3), msg.get("model", ""))
                 except Exception as exc:
                     await ws.send_json({"type": "error", "error": str(exc)})
             elif event_type == "run_command":
@@ -446,48 +606,54 @@ async def dashboard_socket(ws: WebSocket):
         state.dashboard_clients.discard(ws)
 
 
+def routing_role(value: str | None) -> str | None:
+    if value in (None, "", "all"):
+        return None
+    if value not in ("planner", "coder", "reviewer", "general"):
+        raise HTTPException(400, "invalid routing role")
+    return value
+
+
 @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
 async def chat_completions(request: Request):
     try:
         payload = await request.json()
-    except Exception as exc:
+    except ValueError as exc:
         raise HTTPException(400, "request body must be JSON") from exc
-    if payload.get("stream"):
-        try:
-            handle = await state.pool.open_stream(payload)
-        except PoolCoolingError as exc:
-            return JSONResponse({"error": {"message": str(exc), "type": "rate_limit_error"}}, status_code=503, headers={"Retry-After": str(max(1, int(exc.retry_after)))})
-        except UpstreamError as exc:
-            return Response(content=exc.body, status_code=exc.status_code, media_type="application/json")
-        except PoolError as exc:
-            return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
-
-        async def stream():
-            async for chunk in state.pool.iter_stream(handle):
-                yield chunk
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    if not isinstance(payload, dict) or not isinstance(payload.get("model", ""), str):
+        raise HTTPException(400, "expected a chat request with an optional model ID")
+    role = routing_role(payload.pop("role", None))
+    # In automatic mode the worker's selection is a hint, not a pin. Resolve
+    # against the selected provider again if rotation or failover changes it.
+    if request.headers.get("X-Agent-Auto-Model") == "1":
+        payload.pop("model", None)
     try:
-        _, headers, body = await state.pool.request_bytes(payload, method="POST", path="/v1/chat/completions", headers={"Accept": "application/json"})
-        return Response(content=body, media_type=headers.get("content-type", "application/json").split(";", 1)[0])
+        if payload.get("stream"):
+            handle = await state.pool.open_stream(payload, role=role)
+            return StreamingResponse(
+                state.pool.iter_stream(handle), media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+        status, headers, body = await state.pool.request_bytes(
+            payload, method="POST", path="/v1/chat/completions", role=role,
+        )
+        return Response(content=body, status_code=status,
+                        media_type=headers.get("content-type", "application/json").split(";", 1)[0])
     except UpstreamError as exc:
         return Response(content=exc.body, status_code=exc.status_code, media_type="application/json")
     except PoolCoolingError as exc:
-        return JSONResponse({"error": {"message": str(exc), "type": "rate_limit_error"}}, status_code=503, headers={"Retry-After": str(max(1, int(exc.retry_after)))})
+        return JSONResponse({"error": {"message": str(exc), "type": "rate_limit_error"}},
+                            status_code=503, headers={"Retry-After": str(max(1, math.ceil(exc.retry_after)))})
     except PoolError as exc:
         return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
 
 
 @app.get("/v1/models", dependencies=[Depends(require_token)])
-async def models():
-    if not API_KEYS:
-        return {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model", "owned_by": "local"}]}
-    try:
-        _, headers, body = await state.pool.request_bytes(method="GET", path="/v1/models")
-        return Response(content=body, media_type=headers.get("content-type", "application/json").split(";", 1)[0])
-    except UpstreamError as exc:
-        return Response(content=exc.body, status_code=exc.status_code, media_type="application/json")
-    except PoolError as exc:
-        return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
+async def models(role: str | None = None):
+    catalogue = await state.pool.available_models(routing_role(role))
+    return {"object": "list", "data": [
+        {"id": model, "object": "model", "owned_by": "provider"} for model in catalogue
+    ]}
 
 
 if __name__ == "__main__":

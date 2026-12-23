@@ -7,9 +7,9 @@
 ```text
 master/
   main.py              FastAPI 主控、管理接口、WebSocket 服务
-  pool.py              OpenAI/Codex 兼容 API Key 轮询和 SSE 代理
+  pool.py              多供应商调度、模型探测、故障切换和 SSE 代理
   orchestrator.py      Planner → Coder → Reviewer 编排引擎
-  db.py                SQLite 流水线、子任务、日志和审查意见
+  db.py                SQLite 供应商、模型缓存、流水线、子任务、日志和审查意见
   static/index.html    原生 HTML、Tailwind CDN 和原生 JavaScript 大屏
 worker/
   worker.py            通用槽位客户端
@@ -53,8 +53,9 @@ uvicorn master.main:app --host 0.0.0.0 --port 8000
 
 ```dotenv
 HUB_TOKEN=change-me
-API_KEYS=sk-key-1,sk-key-2
+API_KEYS=
 API_BASE_URL=https://api.openai.com
+AGENT_MODEL=
 HOST=0.0.0.0
 PORT=8000
 DB_PATH=master/data/master.db
@@ -63,7 +64,30 @@ AGENT_MODE=internal
 AGENT_CLI=aider
 ```
 
-`API_BASE_URL` 需要是 OpenAI 兼容 API 根地址。请求会发送到 `${API_BASE_URL}/v1/chat/completions` 和 `${API_BASE_URL}/v1/models`。
+`API_KEYS` 和 `AGENT_MODEL` 均可留空。只需在 Master 配置 `HUB_TOKEN` 就能进入面板配置供应商。仅本机使用时建议把 `HOST` 设为 `127.0.0.1`。
+
+## 多供应商管理
+
+1. 在工作台顶部输入 `HUB_TOKEN`，点「保存并连接」→「供应商管理」→「新增供应商」。
+2. 填写名称、Base URL、API Key、角色范围及优先级。URL 可以是 `https://api.openai.com`、`https://api.openai.com/v1` 或包含网关前缀的地址，请勿填写完整的聊天接口地址。
+3. 点「测活并拉取模型」查看 `GET /v1/models` 的耗时与模型列表。首选对话或编码模型，也可从下拉框选择其他模型。上游不提供模型列表时，可直接填写准确的默认模型 ID。测速只验证模型列表接口，实际对话权限以请求结果为准。
+4. 点「保存供应商」。可随时编辑、停用、启用或删除，后续请求立即生效。编辑时留空 API Key 会保留原值。更换地址需重新输入密钥，避免将已存密钥发往不同地址。
+
+旧版用户可保留 `API_KEYS=key1,key2` 和 `API_BASE_URL`。首次迁移且供应商表为空时，每个 Key 导入为独立供应商，优先级均为 100。后续以 SQLite 为准，重启不会覆盖面板配置或恢复已删除的供应商。旧流水线记录会保留。
+
+供应商密钥以明文保存在本机 SQLite 文件内。面板和管理接口只显示脱敏尾号，短密钥完全遮盖。请保护 `.env`、`master/data/` 和数据库备份，限制对主控的访问。向远程 Worker 提供 `HUB_TOKEN` 即可，无需分发上游密钥。
+
+管理 API 包括：
+
+- `GET /api/providers`
+- `GET /api/providers/{id}`
+- `POST /api/providers`
+- `PUT/PATCH /api/providers/{id}`
+- `DELETE /api/providers/{id}`
+- `POST /api/providers/{id}/toggle`
+- `POST /api/providers/probe`，请求 `{base_url, api_key}` 或 `{provider_id}`，返回延迟和模型列表
+
+创建与编辑支持 `name`、`base_url`、`api_key`、`default_model`、`models`（字符串数组）、`role_scope`、`priority` 和 `enabled`。使用 `provider_id` 测试已保存的配置时会更新模型缓存。使用新地址或新密钥测速仅返回预览，保存时再提交 `models`。启停接口可传 `{"enabled": false}`，传空对象会翻转当前状态。
 
 ## 单机与多机切换
 
@@ -170,6 +194,7 @@ Master 终止任务：
   "payload": {
     "kind": "coder",
     "pipeline_id": "pipeline-id",
+    "model": "",
     "test_command": "pytest -q",
     "subtask": {"title": "补充订单测试", "files": ["tests/test_order.py"]}
   }
@@ -187,7 +212,8 @@ Worker 断线后 Master 会把槽位标记为 `offline`。Worker 客户端会自
   "description": "为订单模块增加批量导入并补充测试",
   "repo_path": "/Users/me/project",
   "test_command": "pytest -q",
-  "max_rounds": 3
+  "max_rounds": 3,
+  "model": ""
 }
 ```
 
@@ -218,7 +244,12 @@ Master 提供：
 - `POST /v1/chat/completions`
 - `GET /v1/models`
 
-两个接口都受 `HUB_TOKEN` 保护。Key 采用并发安全的轮询选择。某个 Key 返回 `429` 或 `5xx` 时会冷却 60 秒并切换其他 Key。`stream: true` 会使用 SSE 原始字节流透传，不等待完整响应。
+两个接口都受 `HUB_TOKEN` 保护，推荐使用 `Authorization: Bearer <HUB_TOKEN>`。供应商需要兼容 OpenAI Chat Completions 协议。仅支持 Responses API 的网关需要自行提供协议转换。
+
+- **角色与优先级**　`role_scope` 可选 `all`、`planner`、`coder`、`reviewer`。先筛选启用、未冷却且符合角色与模型的供应商，数字越小越优先。同优先级先使用绑定对应角色的供应商，然后使用通用供应商。同条件下轮询。请求顶层的 `role` 用于本地调度，不会传给上游，`messages` 内的角色保持原样。
+- **自动匹配**　内置 Agent 优先使用流水线指定的 `model`，其次使用 Worker 的 `AGENT_MODEL`。两者都留空时，Worker 通过 `GET /v1/models?role=coder` 等请求获取当前角色的可用模型。Master 会探测尚无缓存和默认模型的供应商，并按调度顺序列出默认模型和缓存模型。自动模式可在切换供应商时改用备选供应商的模型。
+- **固定模型**　指定的模型会传给 Planner、Coder 和 Reviewer，切换供应商时仍保留该模型。请确保三个角色都能访问它。若各角色使用不同模型，请留空自动匹配。
+- **故障切换**　收到 429、5xx 或超时后，当前供应商冷却 60 秒并尝试下一家。调用计数与冷却状态保存在 Master 进程内。SSE 只预读第一个数据块，随后逐块转发。首块到达前可以安全切换，开始输出后发生中断则结束该流并冷却对应供应商，避免重复输出。
 
 ## 安全边界
 
@@ -230,6 +261,7 @@ Worker 对 `workspace`、`subdir` 和文件操作执行路径规范化检查，�
 
 ```bash
 python -m py_compile master/*.py worker/*.py start_local.py
+python -m unittest discover -s tests -v
 python -c "import master.main; import worker.worker; import worker.agent_runner; print('imports ok')"
 ```
 
