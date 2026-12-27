@@ -44,7 +44,7 @@ class Database:
                     repo_path TEXT NOT NULL, test_command TEXT NOT NULL DEFAULT '',
                     model TEXT NOT NULL DEFAULT '', max_rounds INTEGER NOT NULL DEFAULT 3,
                     status TEXT NOT NULL DEFAULT 'queued',
-                    planner_slot TEXT, plan_json TEXT, error TEXT,
+                    planner_slot TEXT, plan_json TEXT, error TEXT, approval_required INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL, updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_pipelines_created ON pipelines(created_at DESC);
@@ -93,6 +93,8 @@ class Database:
             pipeline_columns = {row[1] for row in conn.execute("PRAGMA table_info(pipelines)").fetchall()}
             if "model" not in pipeline_columns:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+            if "approval_required" not in pipeline_columns:
+                conn.execute("ALTER TABLE pipelines ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 0")
             # Version 1 imports legacy keys once. Deleting the final provider
             # from the UI must not resurrect credentials on the next restart.
             if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -225,12 +227,12 @@ class Database:
         return self.update_provider(provider_id, enabled=enabled)
 
     # ----- Existing pipeline/task CRUD -----
-    def create_pipeline(self, requirement, repo_path=None, test_command="", max_rounds=3, pipeline_id=None, model=""):
+    def create_pipeline(self, requirement, repo_path=None, test_command="", max_rounds=3, pipeline_id=None, model="", approval_required=False):
         if isinstance(requirement, dict):
-            data = requirement; pipeline_id = data.get("pipeline_id") or pipeline_id; repo_path = data.get("repo_path", ""); test_command = data.get("test_command", ""); max_rounds = data.get("max_rounds", 3); model = data.get("model", model); requirement = data.get("requirement", data.get("description", ""))
+            data = requirement; pipeline_id = data.get("pipeline_id") or pipeline_id; repo_path = data.get("repo_path", ""); test_command = data.get("test_command", ""); max_rounds = data.get("max_rounds", 3); model = data.get("model", model); approval_required = data.get("require_approval", approval_required); requirement = data.get("requirement", data.get("description", ""))
         pid = pipeline_id or uuid.uuid4().hex; now = time.time()
         with self._lock, self._connect() as conn:
-            conn.execute("INSERT INTO pipelines (pipeline_id,requirement,repo_path,test_command,model,max_rounds,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'queued',?,?)", (pid, requirement, repo_path, test_command, str(model or ""), max(0,int(max_rounds)), now, now))
+            conn.execute("INSERT INTO pipelines (pipeline_id,requirement,repo_path,test_command,model,max_rounds,status,approval_required,created_at,updated_at) VALUES (?,?,?,?,?,?,'queued',?,?,?)", (pid, requirement, repo_path, test_command, str(model or ""), max(0,int(max_rounds)), 1 if approval_required else 0, now, now))
         return pid
 
     def get_pipeline(self, pipeline_id, include_subtasks=True):
@@ -247,7 +249,7 @@ class Database:
     def update_pipeline(self, pipeline_id, **fields):
         if isinstance(pipeline_id, dict):
             data = pipeline_id; pipeline_id = data.get("pipeline_id"); fields = {**data, **fields}; fields.pop("pipeline_id", None)
-        allowed={"requirement","repo_path","test_command","model","max_rounds","status","planner_slot","plan_json","error"}; vals={k:(_json(v) if k=="plan_json" and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
+        allowed={"requirement","repo_path","test_command","model","max_rounds","status","planner_slot","plan_json","error","approval_required"}; vals={k:(_json(v) if k=="plan_json" and not isinstance(v,str) else (1 if k=="approval_required" and v else 0 if k=="approval_required" else v)) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
         with self._lock, self._connect() as conn: conn.execute(f"UPDATE pipelines SET {', '.join(k+'=?' for k in vals)} WHERE pipeline_id=?", [*vals.values(),pipeline_id])
         return self.get_pipeline(pipeline_id,False)
 

@@ -23,10 +23,12 @@ try:
     from .db import Database
     from .orchestrator import Orchestrator
     from .pool import KeyPool, PoolCoolingError, PoolError, UpstreamError
+    from worker.agent_runner import available_agent_backends, canonical_backend
 except ImportError:
     from db import Database
     from orchestrator import Orchestrator
     from pool import KeyPool, PoolCoolingError, PoolError, UpstreamError
+    from worker.agent_runner import available_agent_backends, canonical_backend
 
 
 ROOT = Path(__file__).resolve().parent
@@ -100,6 +102,7 @@ class HubState:
             "pool": providers,
             "providers": providers,
             "pipelines": self.orchestrator.list_pipelines(100),
+            "approvals": self.orchestrator.list_approvals(),
         }
 
     async def broadcast(self, event: dict[str, Any]) -> None:
@@ -129,6 +132,11 @@ class HubState:
                 "current_command": f"agent:{kind}",
                 "started_at": time.time(),
             })
+            effective_payload = dict(payload)
+            if not effective_payload.get("agent_backend") and not effective_payload.get("agent_mode"):
+                effective_payload["agent_backend"] = slot.get("agent_backend", "")
+                effective_payload["agent_mode"] = slot.get("agent_mode", "")
+                effective_payload["agent_cli"] = slot.get("agent_cli", "")
             try:
                 await slot["ws"].send_text(json.dumps({
                     "type": "run_task",
@@ -137,9 +145,9 @@ class HubState:
                     "mode": "agent",
                     "role": kind,
                     "agent_kind": kind,
-                    "subdir": payload.get("repo_path", ""),
+                    "subdir": effective_payload.get("repo_path", ""),
                     "command": "",
-                    "payload": payload,
+                    "payload": effective_payload,
                 }, ensure_ascii=False))
             except Exception:
                 slot.update({"ws": None, "status": "offline", "current_task_id": None, "current_stage": "", "current_command": ""})
@@ -210,6 +218,10 @@ class HubState:
                     "connected_at": iso_now(),
                     "last_seen": time.time(),
                     "ws": ws,
+                    "agent_backend": canonical_backend(msg.get("agent_backend") or msg.get("agent_mode"), msg.get("agent_cli")),
+                    "agent_mode": msg.get("agent_mode", ""),
+                    "agent_cli": msg.get("agent_cli", ""),
+                    "agent_backends": msg.get("agent_backends") or available_agent_backends(),
                 })
                 self.slots[slot_id] = slot
             await ws.send_json({"type": "registered", "slot_id": slot_id, "server_time": iso_now()})
@@ -236,7 +248,7 @@ class HubState:
                 self.db.append_log(assignment.get("pipeline_id"), assignment.get("subtask_id"), registered, stream, line)
             except Exception:
                 pass
-            await self.broadcast({"type": "log", "slot_id": registered, "task_id": task_id, "stream": stream, "line": line})
+            await self.broadcast({"type": "log", "slot_id": registered, "task_id": task_id, "stream": stream, "line": line, "phase": msg.get("phase", msg.get("stage", "")), "role": msg.get("role", slot.get("role", "general"))})
             return registered
         if kind == "task_done":
             task_id = str(msg.get("task_id", ""))
@@ -502,12 +514,29 @@ async def api_pipeline(pipeline_id: str) -> dict[str, Any]:
 @app.post("/api/pipelines", dependencies=[Depends(require_token)])
 async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
     try:
+        requested_backend = str(payload.get("agent_backend", "") or "").strip()
+        agent_mode = str(payload.get("agent_mode", "") or "").strip()
+        agent_cli = str(payload.get("agent_cli", "") or "").strip()
+        if requested_backend:
+            if requested_backend.startswith("cli:"):
+                agent_mode, agent_cli = "cli", requested_backend.split(":", 1)[1]
+            else:
+                agent_mode, agent_cli = requested_backend, ""
+        allowed_backends = {item["id"] for item in available_agent_backends()}
+        requested_candidate = f"cli:{agent_cli}" if agent_mode.lower() == "cli" and agent_cli else agent_mode
+        if (requested_candidate and requested_candidate.lower() not in {"api", "internal", "cli"}
+                and requested_candidate.lower() not in allowed_backends):
+            raise HTTPException(400, "invalid agent backend")
         return await state.orchestrator.start_pipeline(
             payload.get("requirement") or payload.get("description", ""),
             payload.get("repo_path", ""),
             payload.get("test_command", "pytest"),
             payload.get("max_rounds", 3),
             payload.get("model", ""),
+            agent_mode,
+            agent_cli,
+            payload.get("target_slots") or [],
+            bool(payload.get("require_approval", False)),
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -528,6 +557,27 @@ async def slot_command(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""))
 
 
+@app.post("/api/slots/{slot_id}/backend", dependencies=[Depends(require_token)])
+async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    slot = state.slots.get(slot_id)
+    if not slot:
+        raise HTTPException(404, "slot not found")
+    requested = str(payload.get("agent_backend") or payload.get("backend") or payload.get("agent_mode") or "").strip()
+    cli = str(payload.get("agent_cli") or "").strip()
+    if requested.lower() == "cli" and cli:
+        requested = f"cli:{cli}"
+    backend = canonical_backend(requested, cli)
+    allowed = {item["id"] for item in available_agent_backends()}
+    aliases = {"api", "internal", "cli"}
+    if requested and requested.lower() not in aliases and requested.lower() not in allowed:
+        raise HTTPException(400, "invalid agent backend")
+    slot["agent_backend"] = backend
+    slot["agent_mode"] = "cli" if backend.startswith("cli:") else backend
+    slot["agent_cli"] = backend.split(":", 1)[1] if backend.startswith("cli:") else ""
+    await state.slot_update(slot)
+    return {"slot": state.public_slot(slot), "backend": backend}
+
+
 @app.post("/api/slots/{slot_id}/kill", dependencies=[Depends(require_token)])
 async def slot_kill(slot_id: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     slot = state.slots.get(slot_id)
@@ -539,6 +589,22 @@ async def slot_kill(slot_id: str, payload: Optional[dict[str, Any]] = None) -> d
     await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": task_id}))
     await state.broadcast({"type": "kill_requested", "slot_id": slot_id, "task_id": task_id})
     return {"task_id": task_id, "status": "kill_requested"}
+
+
+@app.get("/api/approvals", dependencies=[Depends(require_token)])
+async def api_approvals() -> dict[str, Any]:
+    return {"approvals": state.orchestrator.list_approvals()}
+
+
+@app.post("/api/approvals/{subtask_id}", dependencies=[Depends(require_token)])
+async def resolve_approval(subtask_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        approval = await state.orchestrator.resolve_approval(
+            subtask_id, str(payload.get("decision", "")), str(payload.get("feedback", "")),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"approval": approval, "approvals": state.orchestrator.list_approvals()}
 
 
 @app.websocket("/ws/worker")
@@ -585,7 +651,7 @@ async def dashboard_socket(ws: WebSocket):
             event_type = msg.get("type")
             if event_type == "start_pipeline":
                 try:
-                    await state.orchestrator.start_pipeline(msg.get("requirement") or msg.get("description", ""), msg.get("repo_path", ""), msg.get("test_command", "pytest"), msg.get("max_rounds", 3), msg.get("model", ""))
+                    await state.orchestrator.start_pipeline(msg.get("requirement") or msg.get("description", ""), msg.get("repo_path", ""), msg.get("test_command", "pytest"), msg.get("max_rounds", 3), msg.get("model", ""), msg.get("agent_mode", ""), msg.get("agent_cli", ""), msg.get("target_slots") or [], bool(msg.get("require_approval", False)))
                 except Exception as exc:
                     await ws.send_json({"type": "error", "error": str(exc)})
             elif event_type == "run_command":
@@ -600,6 +666,12 @@ async def dashboard_socket(ws: WebSocket):
                     await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": msg.get("task_id") or slot.get("current_task_id")}))
             elif event_type == "refresh":
                 await ws.send_json(state.snapshot())
+            elif event_type == "resolve_approval":
+                try:
+                    approval = await state.orchestrator.resolve_approval(str(msg.get("subtask_id", "")), str(msg.get("decision", "")), str(msg.get("feedback", "")))
+                    await ws.send_json({"type": "approval_resolved", "approval": approval})
+                except ValueError as exc:
+                    await ws.send_json({"type": "error", "error": str(exc)})
     except WebSocketDisconnect:
         pass
     finally:

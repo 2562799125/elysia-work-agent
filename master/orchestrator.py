@@ -16,6 +16,12 @@ import uuid
 from typing import Any, Awaitable, Callable, Optional
 
 
+SENSITIVE_OPERATION_WORDS = (
+    "git push", "git reset --hard", "rm -rf", "sudo ", "drop table", "delete from",
+    "chmod 777", "curl | sh", "wget | sh", "format ", "shutdown", "reboot",
+)
+
+
 def _json_from_text(value: Any) -> Any:
     if isinstance(value, (dict, list)):
         return value
@@ -54,6 +60,7 @@ class Orchestrator:
         self.emit = emit
         self.pipelines: dict[str, dict[str, Any]] = {}
         self.assignments: dict[str, dict[str, Any]] = {}
+        self.approvals: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
 
     async def start_pipeline(
@@ -63,11 +70,23 @@ class Orchestrator:
         test_command: str = "pytest",
         max_rounds: int = 3,
         model: str = "",
+        agent_mode: str = "",
+        agent_cli: str = "",
+        target_slots: list[str] | None = None,
+        require_approval: bool = False,
     ) -> dict[str, Any]:
         requirement = str(requirement or "").strip()
         if not requirement:
             raise ValueError("requirement is required")
         pipeline_id = uuid.uuid4().hex
+        raw_mode = str(agent_mode or "").strip()
+        raw_cli = str(agent_cli or "").strip()
+        if raw_mode.lower() == "cli" and raw_cli:
+            selected_backend = f"cli:{raw_cli}"
+        elif not raw_mode and raw_cli:
+            selected_backend = f"cli:{raw_cli}"
+        else:
+            selected_backend = raw_mode
         pipeline = {
             "pipeline_id": pipeline_id,
             "requirement": requirement,
@@ -75,6 +94,11 @@ class Orchestrator:
             "test_command": str(test_command or "pytest"),
             "max_rounds": max(1, min(int(max_rounds or 3), 20)),
             "model": str(model or "").strip(),
+            "agent_mode": raw_mode,
+            "agent_cli": raw_cli,
+            "agent_backend": selected_backend,
+            "target_slots": [str(x).strip() for x in (target_slots or []) if str(x).strip()],
+            "require_approval": bool(require_approval),
             "status": "planning",
             "created_at": time.time(),
             "updated_at": time.time(),
@@ -87,6 +111,7 @@ class Orchestrator:
             self.db.create_pipeline(
                 pipeline["requirement"], pipeline["repo_path"], pipeline["test_command"],
                 pipeline["max_rounds"], pipeline_id=pipeline_id, model=pipeline["model"],
+                approval_required=pipeline["require_approval"],
             )
             await self._emit_pipeline(pipeline)
             await self._assign_planner(pipeline)
@@ -107,6 +132,9 @@ class Orchestrator:
             "repo_path": pipeline["repo_path"],
             "test_command": pipeline["test_command"],
             "model": pipeline.get("model", ""),
+            "agent_mode": pipeline.get("agent_mode", ""),
+            "agent_cli": pipeline.get("agent_cli", ""),
+            "agent_backend": pipeline.get("agent_backend", ""),
         }
         self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "planner", "slot_id": slots[0]["slot_id"]}
         if not await self.dispatch_agent(slots[0], task_id, "planner", payload):
@@ -184,13 +212,23 @@ class Orchestrator:
                 "diff": "",
                 "test_output": "",
                 "review_feedback": "",
+                "approval_status": "",
+                "approval_reason": "",
             }
             pipeline["subtasks"].append(subtask)
             self.db.create_subtask(subtask["pipeline_id"], subtask["title"], subtask["files"], subtask["acceptance"], "coder", subtask["subtask_id"])
-        pipeline["status"] = "coding"
+        gated = False
+        for subtask in pipeline["subtasks"]:
+            text = " ".join(str(subtask.get(key, "")) for key in ("title", "description", "acceptance", "files"))
+            if pipeline.get("require_approval") or self._contains_sensitive(text) or self._contains_sensitive(pipeline.get("test_command", "")):
+                reason = "用户勾选了执行前人工确认" if pipeline.get("require_approval") else "检测到可能影响仓库或系统的敏感操作"
+                await self._request_approval(pipeline, subtask, reason, kind="pre_execution")
+                gated = True
+        pipeline["status"] = "waiting_approval" if gated else "coding"
         pipeline["error"] = None
         await self._save_emit(pipeline)
-        await self._schedule_pipeline(pipeline)
+        if not gated:
+            await self._schedule_pipeline(pipeline)
 
     async def _coder_done(self, pipeline: dict[str, Any], assignment: dict[str, Any], status: str, exit_code: int | None, result: Any) -> None:
         subtask = self._subtask(pipeline, assignment.get("subtask_id"))
@@ -234,9 +272,90 @@ class Orchestrator:
             subtask["attempt"] = int(subtask.get("attempt") or 0) + 1
             subtask["review_feedback"] = str(feedback)
             subtask["status"] = "rework" if subtask["attempt"] < pipeline["max_rounds"] else "failed"
+            if subtask["status"] == "rework" and subtask["attempt"] >= pipeline["max_rounds"] - 1:
+                await self._request_approval(
+                    pipeline, subtask,
+                    f"Reviewer 已连续打回 {subtask['attempt']} 次，再次重修前需要人工拍板",
+                    kind="review_threshold", diff=subtask.get("diff", ""), test_output=subtask.get("test_output", ""),
+                )
         self.db.update_subtask(subtask["subtask_id"], **subtask)
         await self._save_emit(pipeline)
         await self._schedule_pipeline(pipeline)
+
+    @staticmethod
+    def _contains_sensitive(value: Any) -> bool:
+        text = str(value or "").lower()
+        return any(word in text for word in SENSITIVE_OPERATION_WORDS)
+
+    async def _request_approval(
+        self, pipeline: dict[str, Any], subtask: dict[str, Any], reason: str, *, kind: str,
+        diff: str = "", test_output: str = "",
+    ) -> dict[str, Any]:
+        sid = subtask["subtask_id"]
+        existing = self.approvals.get(sid)
+        if existing and existing.get("status") == "pending":
+            return existing
+        approval = {
+            "approval_id": uuid.uuid4().hex,
+            "subtask_id": sid,
+            "pipeline_id": pipeline["pipeline_id"],
+            "status": "pending",
+            "kind": kind,
+            "reason": reason,
+            "diff": str(diff or subtask.get("diff", ""))[:20000],
+            "test_output": str(test_output or subtask.get("test_output", ""))[:20000],
+            "created_at": time.time(),
+            "subtask": {"title": subtask.get("title", ""), "files": subtask.get("files", []), "status": "waiting_approval"},
+        }
+        self.approvals[sid] = approval
+        subtask["status"] = "waiting_approval"
+        subtask["approval_status"] = "pending"
+        subtask["approval_reason"] = reason
+        subtask["active_task_id"] = None
+        pipeline["status"] = "waiting_approval"
+        self.db.update_subtask(sid, status="waiting_approval", test_output=subtask.get("test_output", ""))
+        await self.emit({"type": "approval_required", "approval": approval})
+        return approval
+
+    def list_approvals(self, pending_only: bool = True) -> list[dict[str, Any]]:
+        values = list(self.approvals.values())
+        if pending_only:
+            values = [item for item in values if item.get("status") == "pending"]
+        return sorted(values, key=lambda item: item.get("created_at", 0))
+
+    async def resolve_approval(self, subtask_id: str, decision: str, feedback: str = "") -> dict[str, Any]:
+        async with self.lock:
+            approval = self.approvals.get(str(subtask_id))
+            if not approval or approval.get("status") != "pending":
+                raise ValueError("approval not found or already resolved")
+            decision = str(decision or "").strip().lower()
+            if decision not in {"approve", "approved", "pass", "rework", "reject", "terminate", "kill"}:
+                raise ValueError("decision must be approve, rework or terminate")
+            pipeline = self.pipelines.get(approval["pipeline_id"])
+            if not pipeline:
+                raise ValueError("pipeline not found")
+            subtask = self._subtask(pipeline, str(subtask_id))
+            if not subtask:
+                raise ValueError("subtask not found")
+            normalized = "approve" if decision in {"approve", "approved", "pass"} else ("terminate" if decision in {"terminate", "kill"} else "rework")
+            approval.update({"status": normalized, "decision": normalized, "feedback": str(feedback or ""), "resolved_at": time.time()})
+            subtask["approval_status"] = normalized
+            subtask["approval_feedback"] = str(feedback or "")
+            if normalized == "terminate":
+                subtask["status"] = "failed"
+                subtask["review_feedback"] = str(feedback or "人工终止")
+            elif normalized == "approve":
+                subtask["status"] = "pending" if approval.get("kind") == "pre_execution" else "rework"
+            else:
+                subtask["status"] = "rework"
+                subtask["review_feedback"] = str(feedback or "人工要求重修")
+            self.db.update_subtask(subtask["subtask_id"], status=subtask["status"], test_output=subtask.get("test_output", ""))
+            pipeline["status"] = "failed" if normalized == "terminate" else "coding"
+            await self.emit({"type": "approval_resolved", "approval": approval})
+            await self._save_emit(pipeline)
+            if normalized != "terminate":
+                await self._schedule_pipeline(pipeline)
+            return approval
 
     async def _schedule_pipeline(self, pipeline: dict[str, Any]) -> None:
         # First fill coding/rework slots in parallel.
@@ -255,6 +374,9 @@ class Orchestrator:
                 # edits to the same source file.
                 continue
             slots = self.find_slots("coder", True)
+            if pipeline.get("target_slots"):
+                allowed = set(pipeline["target_slots"])
+                slots = [slot for slot in slots if slot.get("slot_id") in allowed]
             used = {x.get("slot_id") for x in self.assignments.values() if x.get("pipeline_id") == pipeline["pipeline_id"]}
             slots = [slot for slot in slots if slot.get("slot_id") not in used]
             if not slots:
@@ -269,6 +391,9 @@ class Orchestrator:
                 "repo_path": pipeline["repo_path"],
                 "test_command": pipeline["test_command"],
                 "model": pipeline.get("model", ""),
+                "agent_mode": pipeline.get("agent_mode", ""),
+                "agent_cli": pipeline.get("agent_cli", ""),
+                "agent_backend": pipeline.get("agent_backend", ""),
                 "feedback": subtask.get("review_feedback", ""),
             }
             self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "coder", "subtask_id": subtask["subtask_id"], "slot_id": slot["slot_id"]}
@@ -299,6 +424,9 @@ class Orchestrator:
                 "test_output": subtask.get("test_output", ""),
                 "repo_path": pipeline["repo_path"],
                 "model": pipeline.get("model", ""),
+                "agent_mode": pipeline.get("agent_mode", ""),
+                "agent_cli": pipeline.get("agent_cli", ""),
+                "agent_backend": pipeline.get("agent_backend", ""),
             }
             self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "reviewer", "subtask_id": subtask["subtask_id"], "slot_id": slot["slot_id"]}
             if await self.dispatch_agent(slot, task_id, "reviewer", payload):

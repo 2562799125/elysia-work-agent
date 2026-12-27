@@ -14,12 +14,75 @@ import re
 import shlex
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Sequence
 
 import httpx
 
 LogCallback = Callable[[str, str], Awaitable[None] | None]
+
+
+@dataclass(frozen=True)
+class AgentAdapter:
+    """One executable Agent platform registered by a stable backend id."""
+
+    backend_id: str
+    label: str
+    executable: str = ""
+    args_builder: Callable[[str, str], Sequence[str]] | None = None
+
+    def build_args(self, prompt: str, test_command: str = "") -> list[str]:
+        if self.args_builder is None:
+            return [self.executable, prompt]
+        return list(self.args_builder(prompt, test_command))
+
+
+AGENT_ADAPTERS: dict[str, AgentAdapter] = {}
+
+
+def register_agent_adapter(adapter: AgentAdapter) -> AgentAdapter:
+    """Register or replace an Agent adapter for this worker process."""
+    key = adapter.backend_id.strip().lower()
+    if not key or key == "api" or not key.startswith("cli:"):
+        raise ValueError("adapter ids must be cli:<name>")
+    AGENT_ADAPTERS[key] = adapter
+    return adapter
+
+
+def _cli_args(executable: str, *fixed: str) -> Callable[[str, str], Sequence[str]]:
+    return lambda prompt, test_command: [executable, *fixed, prompt]
+
+
+register_agent_adapter(AgentAdapter("cli:codebuddy", "WorkBuddy / CodeBuddy", "codebuddy",
+                                    lambda prompt, test: ["codebuddy", "-p", prompt, "--permission-mode", "acceptEdits"]))
+register_agent_adapter(AgentAdapter("cli:codex", "Codex CLI", "codex",
+                                    lambda prompt, test: ["codex", "exec", "--full-auto", prompt]))
+register_agent_adapter(AgentAdapter("cli:claude", "Claude Code CLI", "claude",
+                                    lambda prompt, test: ["claude", "-p", prompt, "--dangerously-skip-permissions"]))
+register_agent_adapter(AgentAdapter("cli:gemini", "Gemini CLI", "gemini",
+                                    lambda prompt, test: ["gemini", "-p", prompt]))
+register_agent_adapter(AgentAdapter("cli:aider", "Aider CLI", "aider",
+                                    lambda prompt, test: ["aider", "--yes", "--message", prompt]))
+
+
+def available_agent_backends() -> list[dict[str, str]]:
+    """Return stable metadata for worker registration and the dashboard."""
+    return [{"id": "api", "label": "内置 API 号卡池"},
+            *({"id": key, "label": value.label} for key, value in AGENT_ADAPTERS.items())]
+
+
+def canonical_backend(value: str | None, cli: str | None = None) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in {"", "internal", "api"}:
+        return "api" if raw != "" else ""
+    if raw == "cli":
+        name = Path(str(cli or "aider")).stem.lower()
+        candidate = f"cli:{name}"
+        return candidate if candidate in AGENT_ADAPTERS else "cli:aider"
+    if raw.startswith("cli:"):
+        return raw if raw in AGENT_ADAPTERS else "cli:aider"
+    return raw if raw in AGENT_ADAPTERS else "api"
 
 
 class WorkspaceSecurityError(ValueError):
@@ -41,7 +104,7 @@ class AgentRunner:
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.model = (model or os.getenv("AGENT_MODEL", "")).strip()
         self.max_output_chars = max(10_000, int(max_output_chars))
-        self.backend = os.getenv("AGENT_BACKEND", os.getenv("AGENT_MODE", "api")).lower()
+        self.backend = canonical_backend(os.getenv("AGENT_BACKEND", os.getenv("AGENT_MODE", "api")), os.getenv("AGENT_CLI", "aider"))
         self.cli = os.getenv("AGENT_CLI", "aider")
         self._cancelled: set[str] = set()
 
@@ -130,8 +193,11 @@ class AgentRunner:
         cwd: Path,
         callback: LogCallback | None = None,
         task_id: str | None = None,
+        *,
+        validate: bool = True,
     ) -> int:
-        command = self.validate_command(command)
+        if validate:
+            command = self.validate_command(command)
         process_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
             "stdout": asyncio.subprocess.PIPE,
@@ -146,7 +212,11 @@ class AgentRunner:
                 line = await reader.readline()
                 if not line:
                     break
-                await self._emit(callback, stream, line.decode("utf-8", errors="replace").rstrip("\r\n"))
+                try:
+                    text = line.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = line.decode("gbk", errors="replace")
+                await self._emit(callback, stream, text.rstrip("\r\n"))
 
         pumps = [asyncio.create_task(pump(proc.stdout, "stdout")), asyncio.create_task(pump(proc.stderr, "stderr"))]
         try:
@@ -176,7 +246,7 @@ class AgentRunner:
             return explicit
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
                 response = await client.get(f"{self.master_http_url}/v1/models", headers=headers,
                                             params={"role": role} if role else {})
                 response.raise_for_status()
@@ -201,7 +271,7 @@ class AgentRunner:
         payload = {"model": await self.resolve_model(model, role), "messages": messages, "temperature": 0, "stream": False}
         if role:
             payload["role"] = str(role).lower()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(400.0, connect=15.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(400.0, connect=15.0), trust_env=False) as client:
             response = await client.post(f"{self.master_http_url}/v1/chat/completions", json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
@@ -228,6 +298,16 @@ class AgentRunner:
                     pass
         return None
 
+    def _resolve_task_cwd(self, subdir: str, role: str, isolation_id: str | None) -> Path:
+        if isolation_id:
+            return self.isolated_cwd(subdir, isolation_id)
+        try:
+            return self.safe_cwd(subdir)
+        except FileNotFoundError:
+            if role.lower() in {"planner", "reviewer"}:
+                return self.workspace_root
+            raise
+
     async def run_agent(
         self,
         task_id: str,
@@ -239,13 +319,15 @@ class AgentRunner:
         max_rounds: int = 3,
         isolation_id: str | None = None,
         model: str | None = None,
+        backend: str | None = None,
+        cli: str | None = None,
         callback: LogCallback | None = None,
     ) -> dict[str, Any]:
         """Run a bounded coding/review loop and return a small result object."""
-        if self.backend == "cli":
-            cli_cwd = self.isolated_cwd(subdir, isolation_id) if isolation_id else self.safe_cwd(subdir)
-            return await self._run_cli(task_id, prompt, role, cli_cwd, test_command, callback)
-        cwd = self.isolated_cwd(subdir, isolation_id) if isolation_id else self.safe_cwd(subdir)
+        selected_backend = canonical_backend(backend or self.backend, cli or self.cli)
+        cwd = self._resolve_task_cwd(subdir, role, isolation_id)
+        if selected_backend.startswith("cli:"):
+            return await self._run_cli(task_id, prompt, role, cwd, test_command, callback, backend=selected_backend, cli=cli)
         self._cancelled.discard(task_id)
         system = (
             "You are a disciplined software engineering agent. Work only inside the supplied workspace. "
@@ -351,6 +433,26 @@ class AgentRunner:
     def cancel(self, task_id: str) -> None:
         self._cancelled.add(task_id)
 
+    def _build_cli_command(self, prompt: str, test_command: str, backend: str = "", cli: str | None = None) -> str:
+        backend_id = canonical_backend(backend or self.backend, cli or self.cli)
+        adapter = AGENT_ADAPTERS.get(backend_id)
+        if adapter is None:
+            # Keep an escape hatch for a local executable configured by older
+            # deployments with AGENT_BACKEND=cli and AGENT_CLI=/path/to/tool.
+            cli_exe = (cli or self.cli).strip()
+            if not cli_exe or "\x00" in cli_exe:
+                raise ValueError("AGENT_CLI is invalid")
+            args = [cli_exe, prompt]
+        else:
+            args = adapter.build_args(prompt, test_command)
+            if cli:
+                # A custom executable may replace a registered executable while
+                # retaining the platform's argument contract.
+                args[0] = cli
+        if os.name == "nt":
+            return subprocess.list2cmdline(args)
+        return shlex.join(args)
+
     async def _run_cli(
         self,
         task_id: str,
@@ -359,7 +461,65 @@ class AgentRunner:
         cwd: Path,
         test_command: str,
         callback: LogCallback | None,
+        *,
+        backend: str = "",
+        cli: str | None = None,
     ) -> dict[str, Any]:
-        command = f"{shlex.quote(self.cli)} {shlex.quote(prompt)}"
-        code = await self._run_process(command, cwd, callback, task_id)
-        return {"status": "completed" if code == 0 else "failed", "exit_code": code, "role": role}
+        self._cancelled.discard(task_id)
+        command = self._build_cli_command(prompt, test_command, backend=backend, cli=cli)
+        captured: list[str] = []
+
+        async def capture_cb(stream: str, line: str) -> None:
+            if sum(len(x) for x in captured) < self.max_output_chars:
+                captured.append(line)
+            await self._emit(callback, stream, line)
+
+        code = await self._run_process(command, cwd, capture_cb, task_id, validate=False)
+        output = "\n".join(captured)
+        status = "killed" if task_id in self._cancelled else ("completed" if code == 0 else "failed")
+        result: dict[str, Any] = {
+            "status": status,
+            "exit_code": code,
+            "role": role,
+            "workdir": str(cwd),
+            "output": output,
+        }
+        role_lower = role.lower()
+        if role_lower in {"planner", "reviewer"}:
+            parsed = self._extract_json(output)
+            if isinstance(parsed, dict):
+                result.update(parsed)
+                if role_lower == "reviewer" and any(k in parsed for k in ("decision", "result", "verdict")):
+                    result["status"] = str(parsed.get("decision") or parsed.get("result") or parsed.get("verdict"))
+        # Every external Agent invocation receives the same post-run test
+        # hook. This keeps reviewer/planner CLI slots observable too, while
+        # still allowing an empty test_command for roles that do not need it.
+        if test_command and task_id not in self._cancelled:
+            test_lines: list[str] = []
+
+            async def test_cb(stream: str, line: str) -> None:
+                if sum(len(x) for x in test_lines) < self.max_output_chars:
+                    test_lines.append(line)
+                await self._emit(callback, stream, line)
+
+            try:
+                await self._emit(callback, "agent", f"Running final test command: {test_command}")
+                test_code = await self._run_process(test_command, cwd, test_cb, task_id)
+                result["test_exit_code"] = test_code
+                result["test_output"] = "\n".join(test_lines)
+                if test_code != 0:
+                    result["status"] = "failed"
+                    result["exit_code"] = test_code
+            except Exception as exc:
+                result["test_exit_code"] = -1
+                result["test_output"] = str(exc)
+                result["status"] = "failed"
+                result["exit_code"] = -1
+        if task_id not in self._cancelled:
+            try:
+                diff = subprocess.run(["git", "-C", str(cwd), "diff", "--no-ext-diff"], capture_output=True, text=True, timeout=30)
+                if diff.returncode == 0:
+                    result.setdefault("diff", diff.stdout)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return result

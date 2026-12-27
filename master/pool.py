@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
+from urllib.parse import urlsplit, urlunsplit
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Mapping
 
@@ -126,8 +128,12 @@ class KeyPool:
     @staticmethod
     def _normalise_base(url: str) -> str:
         value = str(url or "").strip().rstrip("/")
-        if value.endswith("/v1"):
-            value = value[:-3].rstrip("/")
+        if not value:
+            return value
+        parts = urlsplit(value)
+        if parts.scheme and parts.netloc:
+            path = re.sub(r"/{2,}", "/", parts.path or "")
+            return urlunsplit((parts.scheme, parts.netloc, path.rstrip("/"), "", ""))
         return value
 
     @classmethod
@@ -327,7 +333,19 @@ class KeyPool:
 
     @classmethod
     def _endpoint(cls, base_url: str, path: str) -> str:
-        return cls._normalise_base(base_url) + "/" + path.lstrip("/")
+        base = cls._normalise_base(base_url)
+        request_path = "/" + path.lstrip("/")
+        parts = urlsplit(base)
+        base_path = parts.path.rstrip("/")
+        # OpenAI-compatible roots normally need /v1. Google Gemini's
+        # /v1beta/openai root already contains the version and compatibility
+        # namespace, so adding another /v1 is invalid.
+        versioned = bool(re.search(r"/v\d+(?:beta|alpha)?(?:/openai)?$", base_path, re.I))
+        if not versioned:
+            base_path += "/v1"
+        if request_path.startswith("/v1/"):
+            request_path = request_path[3:]
+        return urlunsplit((parts.scheme, parts.netloc, base_path + request_path, "", "")) if parts.scheme and parts.netloc else base + ("" if request_path.startswith(base_path) else request_path)
 
     async def open_request(
         self,

@@ -272,3 +272,94 @@ python -c "import master.main; import worker.worker; import worker.agent_runner;
 3. `slot_id` 不重复。
 4. Worker 注册后在大屏显示为 `idle`。
 5. 先下发只读测试命令，再启用编码 Agent。
+
+## Agent 平台适配器
+
+每个 Worker 槽位可以独立选择 Agent 后端。注册信息中的 `agent_backend` 会显示在大屏，也可以通过槽位卡片下拉框即时切换。流水线表单中的全局后端选择会作为 Planner、Coder 和 Reviewer 的默认值，留空时沿用每个槽位自己的设置。
+
+内置后端及其调用方式如下。
+
+| 后端 ID | 本地命令 | 说明 |
+| --- | --- | --- |
+| `api` | Master `/v1/chat/completions` | 内置读、写、运行测试工具循环 |
+| `cli:codebuddy` | `codebuddy -p "<prompt>" --permission-mode acceptEdits` | WorkBuddy / CodeBuddy |
+| `cli:codex` | `codex exec --full-auto "<prompt>"` | Codex CLI 非交互执行 |
+| `cli:claude` | `claude -p "<prompt>" --dangerously-skip-permissions` | Claude Code |
+| `cli:gemini` | `gemini -p "<prompt>"` | Gemini CLI 非交互模式 |
+| `cli:aider` | `aider --yes --message "<prompt>"` | Aider |
+
+使用 CLI 后端前，请在对应 Worker 的操作系统中安装并登录相应 CLI，并确保可执行文件在 `PATH` 中。Worker 会以 UTF-8 读取输出，遇到无法解码的字节时回退到 GBK。Windows 命令参数使用 `subprocess.list2cmdline` 组装，Unix 使用 shell 安全转义。CLI 结束后，Worker 会自动执行流水线的 `test_command`，并将 Agent 输出、测试输出和 `git diff` 回传 Master。
+
+Worker 也可以通过环境变量设置默认后端。
+
+```dotenv
+AGENT_BACKEND=cli:codex
+# 兼容旧配置。AGENT_BACKEND 优先。
+AGENT_MODE=cli
+AGENT_CLI=codex
+```
+
+## 人工审批与 Needs You
+
+在流水线表单勾选“执行前需人工确认”，Planner 生成的每个子任务会先停在 `waiting_approval`。编排器还会拦截 `git push`、`git reset --hard`、`rm -rf`、`sudo`、数据库删除、格式化、关机和重启等敏感操作。Reviewer 连续打回接近 `max_rounds` 时也会把下一次重修置顶等待确认。
+
+大屏顶部的 Needs You 收件箱会显示审批原因、截断后的 `git diff` 摘要和测试输出。批准后恢复调度，打回重修会把附加意见传给 Coder，终止会将子任务和流水线标记为失败。浏览器允许通知时，收到新的 `approval_required` 事件会弹出桌面通知。
+
+审批 HTTP 接口如下。
+
+```text
+GET  /api/approvals
+POST /api/approvals/{subtask_id}
+     {"decision":"approve|rework|terminate", "feedback":"可选意见"}
+```
+
+审批也支持 Dashboard WebSocket 消息。
+
+```json
+{"type":"resolve_approval","subtask_id":"...","decision":"rework","feedback":"请补充回归测试"}
+```
+
+## 结构化 Transcript
+
+槽位卡片和流水线详情都提供“结构化视图”和“原始终端”切换。结构化视图按 `[规划]`、`[读/写文件]`、`[运行测试]`、`[AI 审查结论]` 等阶段整理日志，原始终端仍保留逐行输出，便于排查 CLI 或测试进程的完整上下文。
+
+## Gemini OpenAI 兼容端点
+
+Google Gemini 官方 OpenAI 兼容地址可以直接作为供应商 Base URL 保存。
+
+```text
+https://generativelanguage.googleapis.com/v1beta/openai
+```
+
+号卡池会将其请求拼接为 `/chat/completions` 和 `/models`，不会重复追加 `/v1`。普通供应商仍可填写 `https://api.openai.com` 或 `https://api.openai.com/v1`。建议把 Gemini 供应商的 `role_scope` 绑定为 `planner` 或 `reviewer`，并通过“测活并拉取模型”确认模型列表。
+
+## Antigravity / MCP 外部总控
+
+`master/mcp_server.py` 是一个无额外 SDK 依赖的 stdio MCP Bridge。它支持标准 `Content-Length` 帧，也支持换行 JSON 调试输入。Bridge 通过 `MASTER_HTTP_URL` 和 `HUB_TOKEN` 调用 Master，暴露以下工具。
+
+- `list_slots()` 查看所有槽位、最近日志和待审批项
+- `run_slot_command(slot_id, command, subdir)` 下发单条命令
+- `start_pipeline(requirement, repo_path, test_command, target_slots, model, agent_backend, require_approval)` 发起流水线
+- `get_pipeline_status(pipeline_id)` 查看子任务、测试、审查和日志
+- `resolve_approval(subtask_id, decision, feedback)` 处理人工审批
+
+在 Antigravity 或其他 MCP 客户端的配置中加入本地脚本路径。下面的例子适用于 macOS 和 Linux，Windows 请将 `python` 和脚本路径替换为对应路径。
+
+```json
+{
+  "mcpServers": {
+    "multi-agent-workbench": {
+      "command": "python",
+      "args": [
+        "/Users/你的用户名/Desktop/多agent用户平台/master/mcp_server.py"
+      ],
+      "env": {
+        "MASTER_HTTP_URL": "http://127.0.0.1:8000",
+        "HUB_TOKEN": "与 .env 相同的密钥"
+      }
+    }
+  }
+}
+```
+
+启动 Master 后再启动 MCP 客户端。若需要调试协议，可以直接运行 `python master/mcp_server.py`，向标准输入写入带 `Content-Length` 的 JSON-RPC 请求。MCP 进程不会把上游 API Key 返回给客户端。

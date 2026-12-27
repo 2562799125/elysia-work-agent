@@ -1,0 +1,154 @@
+"""Small stdio MCP/JSON-RPC bridge for an external orchestration Agent.
+
+It intentionally has no MCP SDK dependency. The server accepts both the
+newline-delimited JSON-RPC format useful for shell debugging and the standard
+``Content-Length`` framed stdio transport used by MCP clients.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from typing import Any, BinaryIO
+from urllib.parse import quote
+
+import httpx
+
+
+MASTER_HTTP_URL = os.getenv("MASTER_HTTP_URL", "http://127.0.0.1:8000").rstrip("/")
+HUB_TOKEN = os.getenv("HUB_TOKEN", "")
+
+
+TOOLS: list[dict[str, Any]] = [
+    {"name": "list_slots", "description": "查看所有 Mac/Windows Worker 槽位状态和最近日志", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "run_slot_command", "description": "向指定 Worker 槽位下发一条命令", "inputSchema": {"type": "object", "required": ["slot_id", "command"], "properties": {"slot_id": {"type": "string"}, "command": {"type": "string"}, "subdir": {"type": "string"}}}},
+    {"name": "start_pipeline", "description": "发起 Planner/Coder/Reviewer 协同流水线", "inputSchema": {"type": "object", "required": ["requirement", "repo_path"], "properties": {"requirement": {"type": "string"}, "repo_path": {"type": "string"}, "test_command": {"type": "string"}, "target_slots": {"type": "array", "items": {"type": "string"}}, "model": {"type": "string"}, "agent_backend": {"type": "string"}, "require_approval": {"type": "boolean"}}}},
+    {"name": "get_pipeline_status", "description": "查看流水线、子任务、日志和审查意见", "inputSchema": {"type": "object", "required": ["pipeline_id"], "properties": {"pipeline_id": {"type": "string"}}}},
+    {"name": "resolve_approval", "description": "批准、打回重修或终止等待人工确认的子任务", "inputSchema": {"type": "object", "required": ["subtask_id", "decision"], "properties": {"subtask_id": {"type": "string"}, "decision": {"type": "string", "enum": ["approve", "rework", "terminate"]}, "feedback": {"type": "string"}}}},
+]
+
+
+class MCPBridge:
+    def __init__(self, base_url: str = MASTER_HTTP_URL, token: str = HUB_TOKEN, timeout: float = 60.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.client = httpx.Client(base_url=self.base_url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout, trust_env=False)
+
+    def close(self) -> None:
+        self.client.close()
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        response = self.client.request(method, path, **kwargs)
+        if response.status_code >= 400:
+            try:
+                detail = response.json()
+            except Exception:
+                detail = response.text
+            raise RuntimeError(f"Master HTTP {response.status_code}: {detail}")
+        return response.json()
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "list_slots":
+            state = self._request("GET", "/api/state")
+            return {"slots": state.get("slots", []), "approvals": state.get("approvals", [])}
+        if name == "run_slot_command":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id or not str(arguments.get("command", "")).strip():
+                raise ValueError("slot_id and command are required")
+            return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/command", json={"command": str(arguments["command"]), "subdir": str(arguments.get("subdir", ""))})
+        if name == "start_pipeline":
+            payload = {
+                "requirement": str(arguments.get("requirement", "")),
+                "repo_path": str(arguments.get("repo_path", "")),
+                "test_command": str(arguments.get("test_command", "pytest -q")),
+                "target_slots": arguments.get("target_slots") or [],
+                "model": str(arguments.get("model", "")),
+                "agent_backend": str(arguments.get("agent_backend", "")),
+                "require_approval": bool(arguments.get("require_approval", False)),
+            }
+            # The HTTP API accepts agent_mode + agent_cli for compatibility.
+            backend = payload.pop("agent_backend")
+            if backend.startswith("cli:"):
+                payload.update({"agent_mode": "cli", "agent_cli": backend.split(":", 1)[1]})
+            elif backend:
+                payload["agent_mode"] = backend
+            return self._request("POST", "/api/pipelines", json=payload)
+        if name == "get_pipeline_status":
+            pipeline_id = str(arguments.get("pipeline_id", ""))
+            if not pipeline_id:
+                raise ValueError("pipeline_id is required")
+            return self._request("GET", f"/api/pipelines/{quote(pipeline_id, safe='')}")
+        if name == "resolve_approval":
+            subtask_id = str(arguments.get("subtask_id", ""))
+            return self._request("POST", f"/api/approvals/{quote(subtask_id, safe='')}", json={"decision": arguments.get("decision"), "feedback": arguments.get("feedback", "")})
+        raise ValueError(f"unknown tool: {name}")
+
+    def dispatch(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        params = params or {}
+        if method == "initialize":
+            return {"protocolVersion": params.get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}}
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return {"tools": TOOLS}
+        if method == "tools/call":
+            value = self.call_tool(str(params.get("name", "")), dict(params.get("arguments") or {}))
+            return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, indent=2)}], "structuredContent": value, "isError": False}
+        raise ValueError(f"method not found: {method}")
+
+
+def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
+    first = stream.readline()
+    if not first:
+        raise EOFError
+    if first.lower().startswith(b"content-length:"):
+        headers = [first]
+        while True:
+            line = stream.readline()
+            if not line or line in {b"\r\n", b"\n"}:
+                break
+            headers.append(line)
+        length = next((int(line.split(b":", 1)[1].strip()) for line in headers if line.lower().startswith(b"content-length:")), 0)
+        body = stream.read(length)
+        return (json.loads(body.decode("utf-8")) if body else None), True
+    try:
+        return json.loads(first.decode("utf-8")), False
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, False
+
+
+def _write_message(stream: BinaryIO, payload: dict[str, Any], framed: bool) -> None:
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if framed:
+        stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+    else:
+        stream.write(body + b"\n")
+    stream.flush()
+
+
+def serve_stdio(stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> None:
+    stdin, stdout = stdin or sys.stdin.buffer, stdout or sys.stdout.buffer
+    bridge = MCPBridge()
+    try:
+        while True:
+            try:
+                message, framed = _read_message(stdin)
+            except EOFError:
+                break
+            if message is None:
+                continue
+            if message.get("method") == "notifications/initialized":
+                continue
+            request_id = message.get("id")
+            response: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id}
+            try:
+                response["result"] = bridge.dispatch(str(message.get("method", "")), message.get("params") or {})
+            except Exception as exc:
+                response["error"] = {"code": -32603, "message": str(exc)}
+            if request_id is not None:
+                _write_message(stdout, response, framed)
+    finally:
+        bridge.close()
+
+
+if __name__ == "__main__":
+    serve_stdio()

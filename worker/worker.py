@@ -23,9 +23,9 @@ except ImportError:  # pragma: no cover
     websockets = None  # type: ignore
 
 try:
-    from .agent_runner import AgentRunner, WorkspaceSecurityError
+    from .agent_runner import AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend
 except ImportError:
-    from agent_runner import AgentRunner, WorkspaceSecurityError
+    from agent_runner import AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend
 
 
 class WorkerClient:
@@ -56,6 +56,8 @@ class WorkerClient:
             if runner_http.endswith("/ws/worker"):
                 runner_http = runner_http[:-len("/ws/worker")]
         self.agent_runner = AgentRunner(master_http_url=runner_http, token=self.token, workspace_root=self.workspace)
+        self.agent_backend = canonical_backend(os.getenv("AGENT_BACKEND", os.getenv("AGENT_MODE", self.agent_runner.backend)), os.getenv("AGENT_CLI", self.agent_runner.cli))
+        self.agent_cli = os.getenv("AGENT_CLI", self.agent_runner.cli)
         self.ws: Any = None
         self.running: dict[str, asyncio.Task[Any]] = {}
         self.processes: dict[str, asyncio.subprocess.Process] = {}
@@ -74,6 +76,10 @@ class WorkerClient:
             "workspace": str(self.workspace),
             "status": "idle",
             "os": platform.platform(),
+            "agent_backend": self.agent_backend,
+            "agent_mode": "cli" if self.agent_backend.startswith("cli:") else self.agent_backend,
+            "agent_cli": self.agent_backend.split(":", 1)[1] if self.agent_backend.startswith("cli:") else "",
+            "agent_backends": available_agent_backends(),
         }
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -95,7 +101,11 @@ class WorkerClient:
             line = await reader.readline()
             if not line:
                 return
-            await self.send_log(task_id, stream, line.decode("utf-8", errors="replace").rstrip("\r\n"))
+            try:
+                text = line.decode("utf-8")
+            except UnicodeDecodeError:
+                text = line.decode("gbk", errors="replace")
+            await self.send_log(task_id, stream, text.rstrip("\r\n"))
 
     def safe_cwd(self, subdir: str | None) -> Path:
         raw = str(subdir or "").strip()
@@ -151,6 +161,12 @@ class WorkerClient:
         test_command = str(message.get("test_command") or (payload or {}).get("test_command") or "")
         max_rounds = int(message.get("max_rounds") or (payload or {}).get("max_rounds") or 3)
         model = str(message.get("model") or (payload or {}).get("model") or "").strip() or None
+        agent_backend = str(message.get("agent_backend") or (payload or {}).get("agent_backend") or "").strip() or None
+        agent_mode = str(message.get("agent_mode") or (payload or {}).get("agent_mode") or "").strip() or None
+        agent_cli = str(message.get("agent_cli") or (payload or {}).get("agent_cli") or "").strip() or None
+        backend = agent_backend or agent_mode or self.agent_backend
+        if agent_mode == "cli" and agent_cli:
+            backend = f"cli:{agent_cli}"
         isolation_id = None
         if role.lower() == "coder" and isinstance(payload, dict):
             isolation_id = f"{payload.get('pipeline_id', 'pipeline')}-{(payload.get('subtask') or {}).get('subtask_id', task_id)}"
@@ -162,6 +178,8 @@ class WorkerClient:
                                                    test_command=test_command, max_rounds=max_rounds,
                                                    isolation_id=isolation_id,
                                                    model=model,
+                                                   backend=backend,
+                                                   cli=agent_cli,
                                                    callback=callback)
         status = str(result.get("status", "completed")).lower()
         exit_code = int(result.get("exit_code", 0) or 0)
@@ -252,7 +270,7 @@ class WorkerClient:
         # websockets renamed extra_headers to additional_headers. Support both
         # so the worker stays usable across the common package versions.
         try:
-            connector = websockets.connect(self.master_url, additional_headers=headers, ping_interval=20, ping_timeout=20)
+            connector = websockets.connect(self.master_url, additional_headers=headers, ping_interval=20, ping_timeout=20, proxy=None)
         except TypeError:  # pragma: no cover
             connector = websockets.connect(self.master_url, extra_headers=headers, ping_interval=20, ping_timeout=20)
         async with connector as ws:

@@ -42,6 +42,10 @@
     .note{min-height:18px;font-size:12px;color:#94a3b8;overflow-wrap:anywhere}
     .note[data-tone="ok"]{color:#6ee7b7}
     .note[data-tone="error"]{color:#fda4af}
+    #approvalInbox{display:none}
+    #approvalInbox.has-items{display:block}
+    .approval-card{border:1px solid #b45309;background:#241507}
+    .transcript-card{border-left:3px solid #0891b2;background:#081321;padding:8px 10px;border-radius:6px;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
     .slot-card,.provider-row{overflow-wrap:anywhere}
     @media(max-width:820px){
       .provider-columns{grid-template-columns:minmax(0,1fr);padding:12px;gap:14px}
@@ -86,6 +90,7 @@
     </div>
   </header>
   <main class="mx-auto max-w-[1900px] space-y-5 px-4 py-5">
+    <section id="approvalInbox" class="rounded-xl border border-amber-700/70 bg-amber-950/40 p-4" aria-live="polite"></section>
     <section class="rounded-xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
       <div class="bar mb-4">
         <h2 class="font-semibold">发起协同流水线</h2>
@@ -96,16 +101,19 @@
         <label class="field col-span-full">需求描述<textarea id="description" required rows="2" placeholder="描述需要开发的功能和验收标准，例如为订单模块增加批量导入并补充测试" class="control"></textarea></label>
         <label class="field wide">目标仓库路径<input id="repoPath" required placeholder="Worker 工作区内的仓库路径" class="control"></label>
         <label class="field wide">执行模型<select id="modelSelect" class="control"><option value="">模型自动匹配</option></select></label>
+        <label class="field wide">指定 Coder 槽位<select id="targetSlotSelect" class="control"><option value="">全部空闲 Coder</option></select></label>
+        <label class="field wide">全局 Agent 后端<select id="agentBackendSelect" class="control"><option value="">按各槽位设置</option><option value="api">全部用内置 API 号卡池</option><option value="cli:codebuddy">全部用 WorkBuddy / CodeBuddy</option><option value="cli:codex">全部用 Codex CLI</option><option value="cli:claude">全部用 Claude Code</option><option value="cli:gemini">全部用 Gemini CLI</option><option value="cli:aider">全部用 Aider CLI</option></select></label>
         <label class="field wide">测试命令<input id="testCommand" value="pytest -q" placeholder="pytest -q" class="control mono"></label>
         <label class="field">最大打回轮数<input id="maxRounds" type="number" min="0" max="20" value="3" required class="control"></label>
+        <label class="field flex items-center gap-2 self-center"><input id="requireApproval" type="checkbox" class="h-4 w-4 accent-cyan-400"><span>执行前需人工确认</span></label>
         <button id="submitPipeline" class="btn primary">发起流水线</button>
       </form>
     </section>
     <section><div class="mb-3 flex items-center justify-between"><h2 class="text-base font-semibold">多槽位直播 <span id="slotCount" class="text-sm font-normal text-slate-500">0</span></h2><button id="refreshBtn" class="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-cyan-600">刷新</button></div><div id="slotGrid" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"><div id="emptySlots" class="col-span-full rounded-xl border border-dashed border-slate-800 py-16 text-center text-sm text-slate-500">暂无 Worker 槽位</div></div></section>
     <section class="rounded-xl border border-slate-800 bg-slate-900/50"><div class="flex items-center justify-between border-b border-slate-800 px-4 py-3"><h2 class="font-semibold">流水线历史</h2><span id="historyHint" class="text-xs text-slate-500"></span></div><div class="overflow-x-auto"><table class="w-full min-w-[900px] text-left text-sm"><thead class="bg-slate-950/60 text-xs uppercase text-slate-500"><tr><th class="px-4 py-3">流水线 ID</th><th class="px-4 py-3">需求</th><th class="px-4 py-3">状态</th><th class="px-4 py-3">子任务</th><th class="px-4 py-3">打回</th><th class="px-4 py-3">创建时间</th></tr></thead><tbody id="pipelineBody" class="divide-y divide-slate-800"></tbody></table></div></section>
   </main>
-  <template id="slotTemplate"><article class="slot-card overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg" data-slot=""><div class="flex items-start justify-between border-b border-slate-800 px-4 py-3"><div><div class="flex flex-wrap items-center gap-2"><span class="status-dot dot dot-offline"></span><span class="slot-id font-semibold text-cyan-300"></span><span class="role rounded-full bg-cyan-950 px-2 py-0.5 text-[10px] uppercase tracking-wide text-cyan-300"></span><span class="slot-status rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400"></span></div><div class="mt-1 text-xs text-slate-400"><span class="hostname"></span><span class="mx-1 text-slate-700">·</span><span class="workspace"></span></div></div><button class="kill-btn hidden rounded-md border border-red-800/70 px-2 py-1 text-xs text-red-300 hover:bg-red-950/60">强行终止</button></div><div class="px-4 pt-3 text-xs text-slate-400">阶段 <span class="phase ml-1 text-amber-300">空闲</span><span class="current-command ml-3 text-slate-200"></span></div><pre class="terminal logs mt-2 h-48 overflow-auto bg-black/70 px-3 py-2 text-[11px] leading-5 text-slate-300"></pre><form class="task-form space-y-2 border-t border-slate-800 px-4 py-3"><input name="subdir" placeholder="子目录（可选）" class="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs outline-none focus:border-cyan-500"><div class="flex gap-2"><input required name="command" placeholder="单条命令，例如 pytest -q" class="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs outline-none focus:border-cyan-500"><button class="run-btn rounded-md bg-cyan-700 px-3 py-2 text-xs font-medium hover:bg-cyan-600 disabled:opacity-50">下发</button></div></form></article></template>
-  <div id="pipelineModal" class="fixed inset-0 z-30 hidden items-center justify-center bg-black/70 p-4"><div class="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-slate-700 bg-slate-900"><div class="flex items-center justify-between border-b border-slate-800 px-4 py-3"><h3 id="modalTitle" class="font-semibold">流水线详情</h3><button id="closeModal" class="text-2xl leading-none text-slate-400">×</button></div><pre id="modalBody" class="terminal overflow-auto whitespace-pre-wrap p-4 text-xs leading-5 text-slate-300"></pre></div></div>
+  <template id="slotTemplate"><article class="slot-card overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg" data-slot=""><div class="flex items-start justify-between border-b border-slate-800 px-4 py-3"><div><div class="flex flex-wrap items-center gap-2"><span class="status-dot dot dot-offline"></span><span class="slot-id font-semibold text-cyan-300"></span><span class="role rounded-full bg-cyan-950 px-2 py-0.5 text-[10px] uppercase tracking-wide text-cyan-300"></span><span class="slot-status rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400"></span></div><div class="mt-1 text-xs text-slate-400"><span class="hostname"></span><span class="mx-1 text-slate-700">·</span><span class="workspace"></span></div></div><button class="kill-btn hidden rounded-md border border-red-800/70 px-2 py-1 text-xs text-red-300 hover:bg-red-950/60">强行终止</button></div><div class="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><div>阶段 <span class="phase ml-1 text-amber-300">空闲</span><span class="current-command ml-3 text-slate-200"></span></div><select class="slot-backend rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 outline-none focus:border-cyan-500" title="为该槽位单独选择执行后端"><option value="">后端: 默认</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy / CodeBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option></select></div><div class="bar px-4 pt-2"><button class="log-toggle action" type="button">结构化视图</button><span class="muted">Transcripts</span></div><pre class="terminal logs mt-2 h-48 overflow-auto bg-black/70 px-3 py-2 text-[11px] leading-5 text-slate-300"></pre><div class="transcript hidden mt-2 h-48 overflow-auto px-3 text-xs"></div><form class="task-form space-y-2 border-t border-slate-800 px-4 py-3"><input name="subdir" placeholder="子目录（可选）" class="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs outline-none focus:border-cyan-500"><div class="flex gap-2"><input required name="command" placeholder="单条命令，例如 pytest -q" class="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs outline-none focus:border-cyan-500"><button class="run-btn rounded-md bg-cyan-700 px-3 py-2 text-xs font-medium hover:bg-cyan-600 disabled:opacity-50">下发</button></div></form></article></template>
+  <div id="pipelineModal" class="fixed inset-0 z-30 hidden items-center justify-center bg-black/70 p-4"><div class="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-slate-700 bg-slate-900"><div class="flex items-center justify-between border-b border-slate-800 px-4 py-3"><div><h3 id="modalTitle" class="font-semibold">流水线详情</h3><div class="mt-1 flex gap-2"><button id="modalTranscriptToggle" class="action" type="button">结构化视图</button><button id="modalRawToggle" class="action" type="button">原始终端</button></div></div><button id="closeModal" class="text-2xl leading-none text-slate-400">×</button></div><div id="modalTranscript" class="transcript overflow-auto p-4 text-xs"></div><pre id="modalBody" class="terminal hidden overflow-auto whitespace-pre-wrap p-4 text-xs leading-5 text-slate-300"></pre></div></div>
   <dialog id="providerModal" aria-labelledby="providerTitle">
     <div class="bar sticky top-0 z-10 border-b border-slate-800 bg-slate-900 px-5 py-4">
       <h3 id="providerTitle" class="mr-auto font-semibold">供应商管理</h3>
@@ -144,7 +152,7 @@
 <script>
 (()=>{
  const $=(s,r=document)=>r.querySelector(s);
- const state={token:localStorage.getItem('agentWorkbenchToken')||'',ws:null,slots:new Map(),pipelines:new Map(),providers:[]};
+ const state={token:localStorage.getItem('agentWorkbenchToken')||'',ws:null,slots:new Map(),pipelines:new Map(),providers:[],approvals:[]};
  $('#tokenInput').value=state.token;
  const auth=()=>state.token?{Authorization:`Bearer ${state.token}`}:{};
  async function api(path,opt={}){
@@ -165,6 +173,26 @@
    const el=$(selector);
    el.textContent=text;
    el.dataset.tone=tone;
+ }
+ const phaseLabel=phase=>({planner:'规划',coder:'编码',reviewer:'AI 审查结论',command:'运行测试',agent:'Agent'}[String(phase||'').toLowerCase()]||phase||'日志');
+ function structuredHtml(logs=[]){
+   return (logs||[]).map((item,index)=>{const line=typeof item==='string'?item:(item.line??item.message??'');const stream=typeof item==='string'?'stdout':(item.stream||'stdout');const phase=typeof item==='string'?'':(item.phase||item.stage||'');return `<div class="transcript-card"><div class="mb-1 text-[10px] uppercase tracking-wider text-cyan-300">${esc(phaseLabel(phase))} · ${esc(stream)}</div><div>${esc(line)}</div></div>`}).join('')||'<div class="muted p-3">暂无结构化日志</div>';
+ }
+ function renderApprovals(items=[]){
+   state.approvals=items||[];
+   const box=$('#approvalInbox');
+   box.classList.toggle('has-items',state.approvals.length>0);
+   if(!state.approvals.length){box.replaceChildren();return;}
+   box.innerHTML='<div class="bar mb-3"><strong class="text-amber-200">待你确认</strong><span class="rounded-full bg-amber-700/40 px-2 py-0.5 text-xs">'+state.approvals.length+'</span><span class="muted">Needs You · 任务会在批准前保持暂停</span></div>'+state.approvals.map(a=>`<article class="approval-card rounded-lg p-3 mb-2" data-approval="${esc(a.subtask_id)}"><div class="bar"><strong class="mr-auto text-sm text-amber-100">${esc(a.subtask?.title||a.subtask_id)}</strong><span class="text-xs text-amber-300">${esc(a.kind||'人工确认')}</span></div><div class="mt-1 text-xs text-amber-100/80">${esc(a.reason||'需要人工确认')}</div>${a.diff?`<details class="mt-2 text-xs"><summary>git diff 摘要</summary><pre class="terminal mt-1 max-h-32 overflow-auto whitespace-pre-wrap">${esc(String(a.diff).slice(0,5000))}</pre></details>`:''}${a.test_output?`<details class="mt-2 text-xs"><summary>测试输出</summary><pre class="terminal mt-1 max-h-24 overflow-auto whitespace-pre-wrap">${esc(String(a.test_output).slice(0,5000))}</pre></details>`:''}<div class="mt-3 flex flex-wrap gap-2"><button class="action approval-approve" data-id="${esc(a.subtask_id)}">批准通过</button><button class="action approval-rework" data-id="${esc(a.subtask_id)}">打回重修</button><button class="action delete approval-terminate" data-id="${esc(a.subtask_id)}">终止</button></div></article>`).join('');
+   box.querySelectorAll('.approval-approve').forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'approve',''));
+   box.querySelectorAll('.approval-rework').forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'rework',prompt('请填写整改意见（可留空）','')||''));
+   box.querySelectorAll('.approval-terminate').forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'terminate',prompt('请填写终止原因（可留空）','')||''));
+ }
+ async function resolveApproval(id,decision,feedback){try{const d=await api('/api/approvals/'+encodeURIComponent(id),{method:'POST',body:JSON.stringify({decision,feedback})});renderApprovals(d.approvals||[])}catch(e){alert('审批操作失败：'+e.message)}}
+ function notifyApproval(){
+   if(!state.approvals.length||!('Notification' in window))return;
+   if(Notification.permission==='granted')new Notification('多 Agent 工作台有待确认任务',{body:state.approvals[0].reason||'请打开工作台处理'});
+   else if(Notification.permission==='default')Notification.requestPermission();
  }
  const enabled=p=>p.enabled!==false&&p.enabled!==0&&p.status!=='disabled';
  const modelsOf=p=>Array.isArray(p.models)?[...new Set(p.models.filter(m=>typeof m==='string'&&m.trim()))]:[];
@@ -286,6 +314,7 @@
    poolVersion++;
    renderKeys(data.providers||data.keys||data.pool||[]);
    if(data.providers)renderProviders(data.providers);
+   if(data.approvals)renderApprovals(data.approvals);
  }
  async function reloadPool(){
    const ticket=++poolVersion;
@@ -293,7 +322,7 @@
      const data=await api('/api/pool');
      if(ticket===poolVersion)poolUpdate(data);
    }catch(e){
-     if(ticket===poolVersion&&modal.open)note('#providerListStatus','加载失败，请检查连接和 HUB_TOKEN。','error');
+     if(ticket===poolVersion&&modal.open)note('#providerListStatus','加载失败：'+(e.message||'请检查连接和 HUB_TOKEN。'),'error');
    }
  }
  function probeReport(d){
@@ -316,7 +345,7 @@
        if(body.provider_id)reloadPool();
      }
    }catch(e){
-     if(ticket===version)note('#providerProbeResult','测活失败，请检查地址、密钥和主控连接。','error');
+     if(ticket===version)note('#providerProbeResult','测活失败：'+(e.message||'请检查地址、密钥和主控连接。'),'error');
    }finally{
      if(ticket===version)$('#probeProvider').disabled=$('#saveProvider').disabled=false;
    }
@@ -339,7 +368,7 @@
    }catch(e){
      if(ticket===version){
        $('#providerFields').disabled=false;
-       note('#providerProbeResult','保存失败，请检查配置及连接。','error');
+       note('#providerProbeResult','保存失败：'+(e.message||'请检查配置及连接。'),'error');
      }
    }
  };
@@ -389,13 +418,15 @@
  $('#newProvider').onclick=()=>focusProvider();
  $('#closeProviderModal').onclick=()=>modal.close();
  modal.onclose=()=>editProvider();
- function ensureSlot(s){let c=state.slots.get(s.slot_id);if(c)return c;const f=$('#slotTemplate').content.cloneNode(true);c=f.querySelector('.slot-card');c.dataset.slot=s.slot_id;c.querySelector('.slot-id').textContent=s.slot_id;c.querySelector('.task-form').onsubmit=e=>{e.preventDefault();runTask(c)};c.querySelector('.kill-btn').onclick=()=>killTask(c);$('#slotGrid').appendChild(f);c=$(`[data-slot="${CSS.escape(s.slot_id)}"]`);state.slots.set(s.slot_id,c);return c}
- function updateSlot(s){const c=ensureSlot(s);c.querySelector('.slot-id').textContent=s.slot_id;c.querySelector('.hostname').textContent=s.host_name||s.hostname||'未知主机';c.querySelector('.workspace').textContent=s.workspace||'';c.querySelector('.role').textContent=s.role||'general';const st=s.status||'offline';c.querySelector('.slot-status').textContent=st;c.querySelector('.status-dot').className=`status-dot dot dot-${st}`;c.querySelector('.phase').textContent=s.current_stage||s.phase||s.current_phase||(st==='idle'?'空闲':st);c.querySelector('.current-command').textContent=s.command||s.current_command||'';c.querySelector('.kill-btn').classList.toggle('hidden',st!=='busy');c.querySelector('.run-btn').disabled=st==='busy';if(Array.isArray(s.logs))c.querySelector('.logs').textContent=s.logs.map(x=>typeof x==='string'?x:`[${x.stream||'stdout'}] ${x.line||''}`).join('\n')}
- function renderSlots(list=[]){$('#emptySlots').classList.toggle('hidden',list.length>0);list.forEach(updateSlot);$('#slotCount').textContent=list.length}
- function appendLog(m){const id=m.slot_id||m.slot?.slot_id;if(!id)return;let c=state.slots.get(id);if(!c){updateSlot({slot_id:id,status:'offline'});c=state.slots.get(id)}const p=c.querySelector('.logs');p.textContent+=(p.textContent?'\n':'')+`[${m.stream||'stdout'}] ${m.line??m.message??''}`;p.scrollTop=p.scrollHeight}
+ function ensureSlot(s){let c=state.slots.get(s.slot_id);if(c)return c;const f=$('#slotTemplate').content.cloneNode(true);c=f.querySelector('.slot-card');c.dataset.slot=s.slot_id;c.querySelector('.slot-id').textContent=s.slot_id;c.querySelector('.task-form').onsubmit=e=>{e.preventDefault();runTask(c)};c.querySelector('.kill-btn').onclick=()=>killTask(c);c.querySelector('.slot-backend').onchange=e=>setSlotBackend(c.dataset.slot,e.target.value);c.querySelector('.log-toggle').onclick=()=>{const raw=c.querySelector('.logs'),structured=c.querySelector('.transcript');const show=structured.classList.toggle('hidden');raw.classList.toggle('hidden',!show);c.querySelector('.log-toggle').textContent=show?'原始终端':'结构化视图'};$('#slotGrid').appendChild(f);c=$(`[data-slot="${CSS.escape(s.slot_id)}"]`);state.slots.set(s.slot_id,c);return c}
+ function updateSlot(s){const c=ensureSlot(s);c.querySelector('.slot-id').textContent=s.slot_id;c.querySelector('.hostname').textContent=s.host_name||s.hostname||'未知主机';c.querySelector('.workspace').textContent=s.workspace||'';c.querySelector('.role').textContent=s.role||'general';const st=s.status||'offline';c.querySelector('.slot-status').textContent=st;c.querySelector('.status-dot').className=`status-dot dot dot-${st}`;c.querySelector('.phase').textContent=s.current_stage||s.phase||s.current_phase||(st==='idle'?'空闲':st);c.querySelector('.current-command').textContent=s.command||s.current_command||'';c.querySelector('.kill-btn').classList.toggle('hidden',st!=='busy');c.querySelector('.run-btn').disabled=st==='busy';const sb=c.querySelector('.slot-backend');if(sb){const bv=s.agent_backend||(s.agent_mode==='cli'&&s.agent_cli?'cli:'+s.agent_cli:(s.agent_mode||''));if(sb.value!==bv)sb.value=bv;}if(Array.isArray(s.logs)){c._logs=s.logs;c.querySelector('.logs').textContent=s.logs.map(x=>typeof x==='string'?x:`[${x.stream||'stdout'}] ${x.line||''}`).join('\n');c.querySelector('.transcript').innerHTML=structuredHtml(s.logs)}}
+ function renderSlots(list=[]){$('#emptySlots').classList.toggle('hidden',list.length>0);list.forEach(updateSlot);$('#slotCount').textContent=list.length;const sel=$('#targetSlotSelect');if(sel){const prev=sel.value;const coders=list.filter(x=>['coder','general'].includes(String(x.role||'').toLowerCase()));sel.innerHTML='<option value="">全部空闲 Coder</option>'+coders.map(x=>`<option value="${esc(x.slot_id)}">${esc(x.slot_id)} (${esc(x.host_name||x.hostname||'')})</option>`).join('');if(coders.some(x=>x.slot_id===prev))sel.value=prev;}}
+ async function setSlotBackend(slotId,val){let agent_mode='',agent_cli='';if(val==='api'){agent_mode='api';}else if(val.startsWith('cli:')){agent_mode='cli';agent_cli=val.slice(4);}try{await api(`/api/slots/${encodeURIComponent(slotId)}/backend`,{method:'POST',body:JSON.stringify({agent_mode,agent_cli})})}catch(e){alert(`切换后端失败：${e.message}`)}}
+ function appendLog(m){const id=m.slot_id||m.slot?.slot_id;if(!id)return;let c=state.slots.get(id);if(!c){updateSlot({slot_id:id,status:'offline'});c=state.slots.get(id)}const p=c.querySelector('.logs');p.textContent+=(p.textContent?'\n':'')+`[${m.stream||'stdout'}] ${m.line??m.message??''}`;p.scrollTop=p.scrollHeight;const logs=c._logs||(c._logs=[]);logs.push(m);c.querySelector('.transcript').innerHTML=structuredHtml(logs)}
  function fmtTime(v){if(v==null)return '—';const d=typeof v==='number'?new Date(v*1000):new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleString()}
  function renderPipeline(p){const id=p.pipeline_id||p.id;if(!id)return;state.pipelines.set(id,p);let tr=$(`tr[data-pipeline="${CSS.escape(id)}"]`);if(!tr){tr=document.createElement('tr');tr.dataset.pipeline=id;tr.className='cursor-pointer hover:bg-slate-800/60';tr.onclick=()=>openPipeline(p);$('#pipelineBody').prepend(tr)}const subs=p.subtasks||p.tasks||[];const rejects=p.reject_count??p.review_round??((p.reviews||[]).filter(x=>String(x.decision||'').toUpperCase()==='REJECT').length);const description=p.description||p.requirement||'';tr.innerHTML=`<td class="px-4 py-3 mono text-xs text-cyan-300">${esc(id)}</td><td class="max-w-md truncate px-4 py-3" title="${esc(description)}">${esc(description)}</td><td class="px-4 py-3"><span class="rounded-full bg-slate-800 px-2 py-1 text-xs">${esc(p.status||'unknown')}</span></td><td class="px-4 py-3">${esc(subs.length)}</td><td class="px-4 py-3">${esc(rejects)}</td><td class="px-4 py-3 text-xs text-slate-400">${esc(fmtTime(p.created_at))}</td>`}
- async function openPipeline(p){const id=p.pipeline_id||p.id;$('#modalTitle').textContent=`流水线详情 · ${id}`;$('#modalBody').textContent='读取中…';$('#pipelineModal').classList.remove('hidden');$('#pipelineModal').classList.add('flex');try{const full=await api(`/api/pipelines/${encodeURIComponent(id)}`);$('#modalBody').textContent=JSON.stringify(full,null,2)}catch(e){$('#modalBody').textContent=JSON.stringify(p,null,2)}}
+ function renderPipelineTranscript(p){const entries=[];(p.logs||[]).forEach(x=>entries.push({phase:x.phase||x.stream||'运行',stream:x.stream||'stdout',line:x.line||''}));(p.reviews||[]).forEach(x=>entries.push({phase:'AI 审查结论',stream:x.decision||'review',line:x.feedback||''}));(p.subtasks||[]).forEach(x=>{if(x.test_output)entries.push({phase:'运行测试',stream:'test',line:x.test_output});if(x.diff)entries.push({phase:'读/写文件',stream:'git diff',line:x.diff.slice(0,12000)});});$('#modalTranscript').innerHTML=structuredHtml(entries)}
+ async function openPipeline(p){const id=p.pipeline_id||p.id;$('#modalTitle').textContent=`流水线详情 · ${id}`;$('#modalBody').textContent='读取中…';$('#modalTranscript').innerHTML='<div class="muted p-3">读取中…</div>';$('#pipelineModal').classList.remove('hidden');$('#pipelineModal').classList.add('flex');try{const full=await api(`/api/pipelines/${encodeURIComponent(id)}`);$('#modalBody').textContent=JSON.stringify(full,null,2);renderPipelineTranscript(full)}catch(e){$('#modalBody').textContent=JSON.stringify(p,null,2);renderPipelineTranscript(p)}}
  async function refresh(){
    if(!state.token){setConn('请先连接');return}
    try{
@@ -424,11 +455,13 @@
      const t=m.type||m.event;
      if(t==='snapshot'){
        renderSlots(m.slots||[]);
-       poolUpdate(m);
+       poolUpdate(m);renderApprovals(m.approvals||[]);
        (m.pipelines||[]).forEach(renderPipeline);
      }else if(t==='slot_update'||t==='slot_state'||t==='worker_status')updateSlot(m.slot||m);
      else if(t==='log')appendLog(m);
      else if(t==='pipeline_update'||t==='pipeline_state')renderPipeline(m.pipeline||m);
+     else if(t==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval();}
+     else if(t==='approval_resolved'){const resolvedId=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==resolvedId&&x.status==='pending'));}
      else if(t==='providers_updated'||t==='keys'||t==='key_pool')poolUpdate(m);
    };
  }
@@ -439,7 +472,11 @@
    const requirement=$('#description').value.trim();
    if(!state.token){setConn('请先连接');$('#tokenInput').focus();return}
    if(!requirement||!$('#repoPath').value.trim()){note('#pipelineState','请填写需求与仓库路径。','error');return}
-   const payload={requirement,description:requirement,repo_path:$('#repoPath').value.trim(),test_command:$('#testCommand').value.trim(),max_rounds:$('#maxRounds').valueAsNumber,model:$('#modelSelect').value};
+   const backendChoice=$('#agentBackendSelect')?.value||'';
+   let agent_mode='',agent_cli='';
+   if(backendChoice==='api'){agent_mode='api';}else if(backendChoice.startsWith('cli:')){agent_mode='cli';agent_cli=backendChoice.slice(4);}
+   const targetSlot=$('#targetSlotSelect')?.value||'';
+   const payload={requirement,description:requirement,repo_path:$('#repoPath').value.trim(),test_command:$('#testCommand').value.trim(),max_rounds:$('#maxRounds').valueAsNumber,model:$('#modelSelect').value,agent_mode,agent_cli,target_slots:targetSlot?[targetSlot]:[],require_approval:$('#requireApproval').checked};
    $('#submitPipeline').disabled=true;
    try{
      const p=await api('/api/pipelines',{method:'POST',body:JSON.stringify(payload)});
@@ -458,6 +495,8 @@
  };
  $('#refreshBtn').onclick=refresh;
  $('#closeModal').onclick=()=>{$('#pipelineModal').classList.add('hidden');$('#pipelineModal').classList.remove('flex')};
+ $('#modalTranscriptToggle').onclick=()=>{$('#modalTranscript').classList.remove('hidden');$('#modalBody').classList.add('hidden')};
+ $('#modalRawToggle').onclick=()=>{$('#modalBody').classList.remove('hidden');$('#modalTranscript').classList.add('hidden')};
  setInterval(()=>{if(state.token)reloadPool()},5000);
  if(state.token)connect();
 })();
