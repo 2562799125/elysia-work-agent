@@ -1,504 +1,238 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Agent Workbench · 多角色研发测试工作台</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101216">
+  <title>Alma Workbench · 多 Agent 研发工作台</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
-    html,body{background:#070b14;color:#e5e7eb}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-    .terminal{scrollbar-width:thin;scrollbar-color:#334155 #020617}.terminal::-webkit-scrollbar{width:7px}.terminal::-webkit-scrollbar-thumb{background:#334155;border-radius:5px}
-    .dot{width:.65rem;height:.65rem;border-radius:9999px;display:inline-block}.dot-idle{background:#22c55e;box-shadow:0 0 8px #22c55e}.dot-busy{background:#f59e0b;box-shadow:0 0 8px #f59e0b}.dot-offline{background:#64748b}
-    :root{color-scheme:dark}
-    body{margin:0;font-family:system-ui,-apple-system,"PingFang SC",sans-serif}
-    button:disabled{opacity:.55;cursor:not-allowed}
-    input,select,textarea,button{min-width:0}
-    button:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
-    .bar{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
-    .field{display:grid;gap:6px;align-content:start;min-width:0;font-size:12px;color:#b9c8dd}
-    .control{font:inherit;font-size:14px;min-width:0;width:100%;height:40px;border:1px solid #33445e;border-radius:7px;padding:8px 11px;color:#e2e8f0;background:#080f20}
-    .control:focus{outline:2px solid #164e63;border-color:#22d3ee}
-    textarea.control{min-height:72px;height:100%;resize:vertical}
-    .btn{padding:9px 14px;font-size:13px;line-height:20px;white-space:nowrap;font-weight:500;border-radius:7px;border:1px solid #334155;background:#182335;color:#e2e8f0;transition:.15s}
-    .btn:hover{background:#23324b;border-color:#64748b}
-    .primary{background:#22d3ee;border-color:#22d3ee;color:#042336;font-weight:650}
-    .primary:hover{background:#67e8f9;border-color:#67e8f9}
-    .small{padding:5px 10px;font-size:12px}
-    .muted{color:#94a3b8;font-size:12px;line-height:1.6}
-    .pipeline-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,.85fr) 110px auto;gap:14px;align-items:end}
-    .connection{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-    #tokenInput{flex:1 1 125px;width:178px}
-    #keyPool{display:flex;gap:8px;overflow-x:auto;flex:1;min-width:0;scrollbar-width:thin}
-    #keyPool>span{white-space:nowrap}
-    #providerModal{padding:0;max-height:92dvh;max-width:min(1010px,94vw);width:100%;border-radius:16px;color:#e2e8f0;border:1px solid #34445d;background:#0f172a;box-shadow:0 24px 64px #0007;margin:auto}
-    #providerModal::backdrop{background:#020617c9;backdrop-filter:blur(4px)}
-    body:has(#providerModal[open]){overflow:hidden}
-    .provider-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:20px;padding:20px}
-    #providerList{max-height:59dvh;overflow-y:auto;scrollbar-width:thin}
-    #providerForm{background:#0b1222;border:1px solid #28364c;padding:16px;border-radius:12px;min-width:0}
-    #providerForm fieldset{display:grid;gap:12px;min-width:0}
-    .action{padding:4px 8px;font-size:12px;color:#cbd5e1;background:#1e293b;border:1px solid #334155;border-radius:6px}
-    .action:hover{border-color:#0891b2;color:#67e8f9}
-    .action.delete{margin-left:auto;color:#fda4af}
-    .note{min-height:18px;font-size:12px;color:#94a3b8;overflow-wrap:anywhere}
-    .note[data-tone="ok"]{color:#6ee7b7}
-    .note[data-tone="error"]{color:#fda4af}
-    #approvalInbox{display:none}
-    #approvalInbox.has-items{display:block}
-    .approval-card{border:1px solid #b45309;background:#241507}
-    .transcript-card{border-left:3px solid #0891b2;background:#081321;padding:8px 10px;border-radius:6px;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-    .slot-card,.provider-row{overflow-wrap:anywhere}
-    @media(max-width:820px){
-      .provider-columns{grid-template-columns:minmax(0,1fr);padding:12px;gap:14px}
-      #providerList{max-height:33dvh}
-      .pipeline-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-      .pipeline-grid>.field:nth-child(2){grid-column:1/-1}
-      .connection{width:100%}
-      header{position:static!important}
-    }
-    @media(max-width:560px){
-      #keyPool{flex-basis:100%;order:3}
-      #connState{order:-1}
-      .pipeline-grid{gap:12px}
-      .pipeline-grid>.wide{grid-column:1/-1}
-      #providerForm{padding:12px}
-      .bar{gap:8px}
-      .btn{padding-inline:10px}
-    }
+    :root{color-scheme:dark;--bg:#0d0f12;--panel:#15181d;--panel-2:#1b1f26;--line:#2b303a;--muted:#8e98a8;--text:#edf1f7;--soft:#c7ced9;--accent:#7dd3fc;--accent-2:#a78bfa;--green:#65d69a;--amber:#f2c66d;--red:#fb7185}
+    *{box-sizing:border-box}
+    html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    body{overflow-x:hidden}
+    button,input,select,textarea{font:inherit;min-width:0}
+    button{cursor:pointer}
+    button:disabled{cursor:not-allowed;opacity:.5}
+    button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #67e8f9;outline-offset:2px}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono",monospace}
+    .app-shell{min-height:100vh;display:grid;grid-template-columns:304px minmax(0,1fr);grid-template-rows:72px minmax(0,1fr)}
+    .topbar{grid-column:1/-1;display:flex;align-items:center;gap:20px;padding:12px 22px;border-bottom:1px solid var(--line);background:rgba(13,15,18,.92);backdrop-filter:blur(18px);position:sticky;top:0;z-index:30}
+    .brand{display:flex;align-items:center;gap:11px;min-width:max-content}
+    .brand-mark{width:36px;height:36px;border:1px solid #475569;border-radius:12px;background:linear-gradient(145deg,#283044,#12151d);display:grid;place-items:center;box-shadow:0 8px 24px #0005}
+    .brand-mark span{display:block;width:17px;height:17px;border:2px solid var(--accent);border-radius:6px;position:relative}
+    .brand-mark span:before,.brand-mark span:after{content:"";position:absolute;background:var(--accent-2);border-radius:99px}
+    .brand-mark span:before{width:5px;height:5px;left:-4px;top:5px}.brand-mark span:after{width:5px;height:5px;right:-4px;bottom:1px}
+    .eyebrow{font-size:10px;letter-spacing:.2em;color:#a5b4fc;font-weight:700}.brand-title{font-size:15px;font-weight:700;letter-spacing:.01em}.brand-subtitle{font-size:11px;color:var(--muted);margin-top:2px}
+    .connection{display:flex;align-items:center;gap:7px;margin-left:4px}.status-pill,.pool-pill,.view-button,.top-button{height:34px;border:1px solid var(--line);border-radius:999px;background:#181b21;color:var(--soft);display:inline-flex;align-items:center;gap:7px;padding:0 12px;font-size:12px;white-space:nowrap}
+    .status-pill.connected{border-color:#176b50;background:#10271f;color:#9ae6c1}.status-pill.disconnected{color:#aeb7c4}
+    .status-indicator{width:7px;height:7px;border-radius:99px;background:#64748b}.status-pill.connected .status-indicator{background:var(--green);box-shadow:0 0 10px var(--green)}
+    #tokenInput{width:170px;height:34px;border:1px solid var(--line);border-radius:9px;background:#111419;color:var(--text);padding:0 11px;font-size:12px}
+    .topbar-spacer{flex:1}.top-actions{display:flex;align-items:center;gap:9px;margin-left:auto}.pool-pill{border-radius:10px;max-width:340px;overflow:hidden;padding:0 10px}.pool-pill:hover,.top-button:hover,.view-button:hover{border-color:#64748b;background:#20252e}.pool-pill-label{color:#a7b1c0;font-weight:600}.pool-summary{display:inline-flex;gap:5px;max-width:235px;overflow:hidden}.pool-summary .pool-chip{border:0;padding:0;background:transparent;white-space:nowrap}.pool-summary .pool-chip:not(:first-child){display:none}
+    .view-switch{display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:10px;background:#111419}.view-button{height:28px;border:0;border-radius:7px;background:transparent;padding:0 9px;font-size:11px}.view-button.active{background:#2c3340;color:#fff;box-shadow:0 2px 8px #0004}
+    .sidebar{min-height:0;border-right:1px solid var(--line);background:#111317;padding:18px 14px 16px;display:flex;flex-direction:column;gap:16px;overflow:auto}
+    .sidebar-section{min-width:0}.sidebar-section.pipelines-section{flex:1;min-height:180px;display:flex;flex-direction:column}.sidebar-heading{display:flex;align-items:center;gap:8px;width:100%;padding:0 8px 9px;color:#929cad;text-transform:uppercase;letter-spacing:.12em;font-size:10px;font-weight:700;text-align:left}.sidebar-heading .heading-spacer{flex:1}.count-badge{min-width:20px;height:19px;padding:0 6px;border-radius:99px;display:inline-grid;place-items:center;background:#2b3039;color:#bcc5d2;font-size:10px;letter-spacing:0}.count-badge.hot{background:#7c2d3d;color:#fecdd3;box-shadow:0 0 18px #be123c55}
+    #approvalInbox{display:none}.needs-section.has-items #approvalInbox{display:block}.needs-empty{border:1px dashed #313741;border-radius:11px;padding:12px;color:#697384;font-size:12px}.approval-card{border:1px solid #80532a;border-radius:12px;background:linear-gradient(150deg,#2b2118,#1d1815);padding:11px;margin-bottom:8px}.approval-card strong{font-size:12px}.approval-card .approval-reason{font-size:11px;color:#d8bc8f;line-height:1.5;margin-top:5px}.approval-card .approval-actions{display:flex;gap:5px;margin-top:9px}.approval-card .approval-actions button{flex:1;border:1px solid #665031;border-radius:7px;background:#332817;color:#f4e4bb;padding:6px 5px;font-size:11px}.approval-card .approval-actions button:hover{border-color:#f2c66d}.approval-card .approval-actions .approval-terminate{color:#fda4af;border-color:#63313a}
+    .agent-groups{display:grid;gap:10px}.agent-group-title{display:flex;align-items:center;gap:6px;padding:0 8px 4px;color:#677284;font-size:10px;text-transform:uppercase;letter-spacing:.1em}.agent-group-title span:last-child{margin-left:auto;color:#525b6a}.agent-row{width:100%;display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:9px;align-items:center;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--soft);padding:9px 8px;text-align:left}.agent-row:hover{background:#1a1e25;border-color:#2e3540}.agent-row.selected{background:#242a35;border-color:#485467;box-shadow:inset 2px 0 0 var(--accent)}.agent-row .row-main{min-width:0}.agent-row .row-name{display:block;color:#e7ebf2;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agent-row .row-sub{display:flex;gap:5px;align-items:center;margin-top:3px;color:#778294;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agent-row .row-meta{display:flex;flex-direction:column;align-items:flex-end;gap:4px}.row-stage{color:#aab5c5;font-size:10px}.backend-badge{border:1px solid #3c4553;border-radius:5px;color:#a9b8ca;background:#1a2029;padding:2px 5px;font-size:9px;white-space:nowrap}.dot{width:8px;height:8px;border-radius:99px;background:#657185}.dot-idle{background:var(--green);box-shadow:0 0 8px #65d69a88}.dot-busy{background:var(--amber);box-shadow:0 0 8px #f2c66d99}.dot-offline{background:#5d6879}
+    .pipeline-list{display:grid;gap:6px;overflow:auto;padding-right:2px}.pipeline-row{width:100%;border:1px solid transparent;border-radius:10px;background:transparent;padding:9px 9px;text-align:left;color:var(--soft)}.pipeline-row:hover{background:#1a1e25;border-color:#2e3540}.pipeline-row .pipeline-top{display:flex;gap:7px;align-items:center}.pipeline-row .pipeline-title{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pipeline-row .pipeline-status{font-size:9px;padding:2px 5px;border-radius:5px;background:#242a34;color:#aeb8c7;white-space:nowrap}.pipeline-row .pipeline-detail{font-size:10px;color:#778294;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sidebar-foot{padding:9px 8px;border-top:1px solid #252a33;color:#5f6a7b;font-size:10px}
+    .workspace{min-width:0;min-height:0;display:flex;flex-direction:column;background:radial-gradient(circle at 72% 4%,#20243b 0,#101216 31%,#0d0f12 65%);overflow:hidden}.workspace-header{display:flex;align-items:center;gap:14px;min-height:82px;padding:17px 24px;border-bottom:1px solid var(--line);background:rgba(17,19,23,.7)}.selected-info{min-width:0}.selected-name{font-size:17px;font-weight:700;letter-spacing:-.01em}.selected-meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:5px;color:#8994a5;font-size:11px}.selected-meta .meta-path{max-width:460px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.workspace-actions{display:flex;align-items:center;gap:8px;margin-left:auto}.workspace-select{height:34px;border:1px solid var(--line);border-radius:8px;background:#151920;color:#cbd5e1;padding:0 9px;font-size:11px}.danger-button{height:34px;border:1px solid #63313a;border-radius:8px;background:#28171d;color:#fda4af;padding:0 11px;font-size:11px}.danger-button:hover{border-color:#fb7185;background:#3b1d25}.transcript-switch{display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:9px;background:#111419}.transcript-switch button{height:27px;border:0;border-radius:6px;background:transparent;color:#909bac;padding:0 8px;font-size:11px}.transcript-switch button.active{background:#2d3440;color:#f2f5f9}
+    .view-area{min-height:0;flex:1;overflow:auto;padding:22px 24px 16px}.focus-view{height:100%;min-height:340px}.focus-slot{height:100%}.grid-view{min-height:100%}.slot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px}.empty-slots{min-height:260px;border:1px dashed #343b48;border-radius:16px;display:grid;place-items:center;color:#6c7788;font-size:13px}
+    .slot-card{min-width:0;min-height:330px;border:1px solid #2d3440;border-radius:16px;background:linear-gradient(155deg,rgba(31,35,44,.96),rgba(20,23,28,.97));box-shadow:0 16px 44px #00022;display:flex;flex-direction:column;overflow:hidden}.focus-slot .slot-card{min-height:450px;height:100%}.slot-card.selected{border-color:#64748b;box-shadow:0 22px 60px #0003,0 0 0 1px #8b5cf633}.slot-card-head{display:flex;align-items:flex-start;gap:12px;padding:15px 16px 12px;border-bottom:1px solid #2b3039}.slot-card-head .card-title-wrap{min-width:0;flex:1}.slot-card-title{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.slot-card-sub{display:flex;gap:6px;align-items:center;color:#7d899b;font-size:10px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.slot-card-sub .workspace-path{overflow:hidden;text-overflow:ellipsis}.slot-card-status{display:flex;align-items:center;gap:6px;padding-top:1px;color:#aeb8c7;font-size:10px;white-space:nowrap}.slot-card-tools{display:flex;align-items:center;gap:6px;padding:10px 16px 0}.slot-card-tools .phase-label{color:#a9b5c6;font-size:11px}.slot-card-tools .current-command{color:#d7dde8;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.slot-backend{margin-left:auto;max-width:150px;height:27px;border:1px solid #303845;border-radius:7px;background:#12161c;color:#aebbd0;padding:0 7px;font-size:10px}.slot-card-body{min-height:0;flex:1;padding:10px 16px}.terminal{height:100%;min-height:160px;max-height:360px;overflow:auto;border:1px solid #252b34;border-radius:11px;background:#0c0e11;color:#bbc4d1;padding:11px;font-size:10px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:thin;scrollbar-color:#3d4654 #0c0e11}.transcript{height:100%;min-height:160px;max-height:360px;overflow:auto;padding:1px 1px 4px;scrollbar-width:thin;scrollbar-color:#3d4654 transparent}.transcript.hidden,.terminal.hidden{display:none}.transcript-bubble{border:1px solid #303845;border-radius:12px;background:#1b2028;padding:10px 11px;margin-bottom:8px;line-height:1.55;font-size:11px;color:#d8dee8;white-space:pre-wrap;overflow-wrap:anywhere}.transcript-bubble .bubble-head{display:flex;gap:7px;align-items:center;margin-bottom:5px;color:#8f9caf;font-size:10px;white-space:nowrap}.transcript-bubble .bubble-head strong{color:#cbd5e1;font-weight:600}.transcript-bubble.ai{border-left:3px solid #a78bfa;background:#211d2e}.transcript-bubble.planning{border-left:3px solid #67e8f9;background:#17252d}.transcript-bubble.files{border-left:3px solid #94a3b8;background:#1b2025}.transcript-bubble.test{border-left:3px solid #f2c66d;background:#292319}.transcript-bubble.review-pass{border-left:3px solid var(--green);background:#15271f}.transcript-bubble.review-reject{border-left:3px solid var(--red);background:#2b1b22}.transcript-bubble summary{cursor:pointer;color:#c4cedb}.transcript-bubble .bubble-stream{margin-left:auto;color:#748095;font-size:9px}.slot-card-foot{display:flex;align-items:center;gap:8px;padding:10px 16px 14px;border-top:1px solid #2b3039}.slot-card-foot .log-toggle{border:1px solid #303845;border-radius:7px;background:#171b22;color:#aeb8c7;padding:6px 9px;font-size:10px}.slot-card-foot .log-toggle:hover{border-color:#64748b;color:#edf1f7}.slot-card-foot .foot-hint{color:#687486;font-size:10px}.task-form{display:flex;gap:7px;flex:1}.task-form input{height:31px;border:1px solid #303845;border-radius:7px;background:#111419;color:#dce3ed;padding:0 8px;font-size:10px}.task-form input[name=subdir]{width:115px}.task-form input[name=command]{flex:1}.run-btn{height:31px;border:1px solid #45627a;border-radius:7px;background:#1b3648;color:#bde7fa;padding:0 10px;font-size:10px}.run-btn:hover{border-color:#7dd3fc;background:#214860}
+    .composer{border-top:1px solid var(--line);background:rgba(19,22,27,.95);padding:13px 24px 17px;box-shadow:0 -14px 40px #0002}.composer-tabs{display:flex;gap:4px;margin-bottom:10px}.composer-tab{border:0;border-bottom:2px solid transparent;background:transparent;color:#7e899a;padding:5px 9px;font-size:12px}.composer-tab.active{border-color:var(--accent);color:#edf1f7}.composer-panel.hidden{display:none}.command-composer{display:grid;grid-template-columns:auto 120px minmax(0,1fr) auto;gap:8px;align-items:center}.composer-target{font-size:11px;color:#8995a6;white-space:nowrap}.control{height:37px;border:1px solid #343c49;border-radius:9px;background:#111419;color:#e7ebf2;padding:0 10px;font-size:12px}.control:focus{border-color:#7dd3fc}.composer textarea.control{height:62px;padding:9px;resize:vertical}.primary-button{height:37px;border:1px solid #82a5ff;border-radius:9px;background:#6684de;color:#fff;padding:0 14px;font-size:12px;font-weight:650}.primary-button:hover{background:#7894e9}.pipeline-grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(180px,1fr) minmax(140px,.75fr) minmax(140px,.75fr);gap:8px}.pipeline-grid .wide{grid-column:span 1}.pipeline-grid .full{grid-column:1/-1}.pipeline-grid .pipeline-actions{display:flex;align-items:center;gap:10px}.check-label{display:flex;align-items:center;gap:7px;color:#acb7c6;font-size:11px}.check-label input{accent-color:#7dd3fc}.composer-status{min-height:18px;color:#8f9bad;font-size:11px}.composer-status[data-tone=ok]{color:#72e1ab}.composer-status[data-tone=error]{color:#fda4af}
+    .modal-backdrop{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:#06080cbb;backdrop-filter:blur(9px);padding:20px}.modal-backdrop.open{display:flex}.modal-panel{width:min(980px,95vw);max-height:90vh;border:1px solid #3a4351;border-radius:17px;background:#171a20;box-shadow:0 30px 90px #0009;display:flex;flex-direction:column;overflow:hidden}.modal-head{display:flex;align-items:center;gap:12px;padding:15px 18px;border-bottom:1px solid #303640}.modal-head h3{margin:0;font-size:14px}.modal-head .modal-close{margin-left:auto;border:0;background:transparent;color:#8f9aaa;font-size:24px;line-height:1}.modal-head .modal-close:hover{color:#fff}.modal-body{overflow:auto;padding:18px}.modal-toggles{display:flex;gap:4px;margin-left:auto}.modal-toggles button{border:1px solid #343c49;border-radius:7px;background:#171b22;color:#aab5c5;padding:5px 8px;font-size:10px}.modal-toggles button.active{background:#2d3440;color:#fff}.modal-transcript{min-height:180px}.modal-raw{border:1px solid #2d3440;border-radius:10px;background:#0c0e11;padding:12px;white-space:pre-wrap;overflow:auto;font-size:11px;line-height:1.6}.modal-raw.hidden,.modal-transcript.hidden{display:none}
+    #providerModal{padding:0;max-height:92vh;max-width:min(1010px,95vw);width:100%;border-radius:17px;color:var(--text);border:1px solid #3a4351;background:#171a20;box-shadow:0 30px 90px #0009;margin:auto}#providerModal::backdrop{background:#06080cbb;backdrop-filter:blur(9px)}body:has(#providerModal[open]){overflow:hidden}.provider-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:18px;padding:18px}.provider-list{max-height:58vh;overflow:auto}.provider-row{border:1px solid #303743;border-radius:12px;background:#111419;padding:12px;margin-bottom:8px}.provider-row:hover{border-color:#596577}.provider-row .provider-actions{display:flex;gap:6px;margin-top:10px}.provider-row .provider-actions button{border:1px solid #36404e;border-radius:7px;background:#1a2028;color:#bfc8d6;padding:5px 8px;font-size:10px}.provider-row .provider-actions button:hover{border-color:#7dd3fc}.provider-row .provider-actions .delete{margin-left:auto;color:#fda4af;border-color:#5e303b}.provider-form{border:1px solid #303743;border-radius:12px;background:#111419;padding:15px}.field{display:grid;gap:5px;color:#aeb9c8;font-size:11px;margin-bottom:10px}.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.note{min-height:18px;color:#8d99aa;font-size:11px;line-height:1.5}.note[data-tone=ok]{color:#72e1ab}.note[data-tone=error]{color:#fda4af}.action{border:1px solid #36404e;border-radius:7px;background:#1a2028;color:#bdc7d6;padding:6px 9px;font-size:10px}.action:hover{border-color:#7dd3fc;color:#edf1f7}
+    @media(max-width:1050px){.topbar{gap:10px;padding-inline:14px}.brand-subtitle{display:none}.top-actions{gap:5px}.pool-pill{max-width:240px}.workspace-header,.view-area,.composer{padding-left:16px;padding-right:16px}.command-composer{grid-template-columns:auto 105px minmax(0,1fr) auto}.pipeline-grid{grid-template-columns:1fr 1fr}.pipeline-grid .full{grid-column:1/-1}}
+    @media(max-width:820px){.app-shell{grid-template-columns:1fr;grid-template-rows:auto auto minmax(0,1fr)}.topbar{position:relative;flex-wrap:wrap}.topbar-spacer{display:none}.top-actions{width:100%;justify-content:flex-end}.sidebar{grid-row:2;border-right:0;border-bottom:1px solid var(--line);max-height:330px;padding:13px}.pipelines-section{min-height:80px!important}.workspace{grid-row:3;min-height:calc(100vh - 420px)}.workspace-header{flex-wrap:wrap}.selected-info{width:100%}.workspace-actions{width:100%;margin-left:0}.workspace-actions .workspace-select{flex:1}.composer{padding-bottom:14px}.command-composer{grid-template-columns:1fr 1fr}.composer-target{grid-column:1/-1}.command-composer .primary-button{grid-column:2}.provider-columns{grid-template-columns:1fr}.provider-list{max-height:30vh}}
+    @media(max-width:560px){.topbar{align-items:flex-start}.connection{margin-left:0;width:100%;flex-wrap:wrap}.connection #tokenInput{flex:1}.top-actions{justify-content:space-between;flex-wrap:wrap}.pool-pill{max-width:none;flex:1}.view-switch{flex-shrink:0}.workspace-actions{flex-wrap:wrap}.workspace-select{min-width:180px}.transcript-switch{margin-left:auto}.slot-grid{grid-template-columns:1fr}.pipeline-grid{grid-template-columns:1fr}.pipeline-grid .full{grid-column:auto}.command-composer{grid-template-columns:1fr}.command-composer .primary-button{grid-column:auto}.field-grid{grid-template-columns:1fr}}
   </style>
 </head>
-<body class="min-h-screen bg-slate-950">
-  <header class="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
-    <div class="bar mx-auto max-w-[1900px] px-4 py-4">
-      <div class="bar mr-auto">
-        <svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" class="hidden sm:block">
-          <rect width="40" height="40" rx="11" fill="#083344"/>
-          <path d="M12 11v16a3 3 0 0 0 3 3h12M12 21h10a5 5 0 0 0 5-5v-5" fill="none" stroke="#22d3ee" stroke-width="2"/>
-          <g fill="#67e8f9"><circle cx="12" cy="11" r="3.5"/><circle cx="27" cy="11" r="3.5"/><circle cx="27" cy="30" r="3.5"/></g>
-        </svg>
-        <div><div class="text-[10px] font-semibold tracking-[.23em] text-cyan-400">AGENT WORKBENCH</div><h1 class="text-base font-semibold sm:text-lg">多 Agent 自动化研发与测试工作台</h1></div>
+<body>
+  <div class="app-shell">
+    <header id="topbar" class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span></span></div>
+        <div><div class="eyebrow">ALMA WORKBENCH</div><div class="brand-title">多 Agent 研发工作台</div><div class="brand-subtitle">Local-first · multi-agent desktop</div></div>
       </div>
       <form id="connectionForm" class="connection" autocomplete="off">
-        <span id="connState" role="status" class="rounded-full bg-slate-800 px-3 py-1 text-xs text-slate-300">未连接</span>
-        <input id="tokenInput" type="password" aria-label="工作台访问密钥" placeholder="HUB_TOKEN" class="control" autocomplete="off">
-        <button id="saveToken" class="btn">保存并连接</button>
+        <span id="connState" class="status-pill disconnected" role="status"><span class="status-indicator"></span><span>未连接</span></span>
+        <input id="tokenInput" type="password" aria-label="工作台访问密钥" placeholder="HUB_TOKEN" autocomplete="off">
+        <button id="saveToken" type="submit" class="top-button">快捷连接</button>
       </form>
-    </div>
-    <div class="bar mx-auto max-w-[1900px] border-t border-slate-800/70 px-4 py-2.5">
-      <span class="text-xs font-medium text-slate-300">API 号卡池</span>
-      <div id="keyPool" class="muted"><span>请连接工作台</span></div>
-      <button id="providerManage" class="btn small ml-auto" aria-haspopup="dialog">供应商管理</button>
-    </div>
-  </header>
-  <main class="mx-auto max-w-[1900px] space-y-5 px-4 py-5">
-    <section id="approvalInbox" class="rounded-xl border border-amber-700/70 bg-amber-950/40 p-4" aria-live="polite"></section>
-    <section class="rounded-xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
-      <div class="bar mb-4">
-        <h2 class="font-semibold">发起协同流水线</h2>
-        <span class="muted">规划 → 并行编码 → 审查与重修</span>
-        <span id="pipelineState" role="status" class="note ml-auto"></span>
-      </div>
-      <form id="pipelineForm" class="pipeline-grid">
-        <label class="field col-span-full">需求描述<textarea id="description" required rows="2" placeholder="描述需要开发的功能和验收标准，例如为订单模块增加批量导入并补充测试" class="control"></textarea></label>
-        <label class="field wide">目标仓库路径<input id="repoPath" required placeholder="Worker 工作区内的仓库路径" class="control"></label>
-        <label class="field wide">执行模型<select id="modelSelect" class="control"><option value="">模型自动匹配</option></select></label>
-        <label class="field wide">指定 Coder 槽位<select id="targetSlotSelect" class="control"><option value="">全部空闲 Coder</option></select></label>
-        <label class="field wide">全局 Agent 后端<select id="agentBackendSelect" class="control"><option value="">按各槽位设置</option><option value="api">全部用内置 API 号卡池</option><option value="cli:codebuddy">全部用 WorkBuddy / CodeBuddy</option><option value="cli:codex">全部用 Codex CLI</option><option value="cli:claude">全部用 Claude Code</option><option value="cli:gemini">全部用 Gemini CLI</option><option value="cli:aider">全部用 Aider CLI</option></select></label>
-        <label class="field wide">测试命令<input id="testCommand" value="pytest -q" placeholder="pytest -q" class="control mono"></label>
-        <label class="field">最大打回轮数<input id="maxRounds" type="number" min="0" max="20" value="3" required class="control"></label>
-        <label class="field flex items-center gap-2 self-center"><input id="requireApproval" type="checkbox" class="h-4 w-4 accent-cyan-400"><span>执行前需人工确认</span></label>
-        <button id="submitPipeline" class="btn primary">发起流水线</button>
-      </form>
-    </section>
-    <section><div class="mb-3 flex items-center justify-between"><h2 class="text-base font-semibold">多槽位直播 <span id="slotCount" class="text-sm font-normal text-slate-500">0</span></h2><button id="refreshBtn" class="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-cyan-600">刷新</button></div><div id="slotGrid" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"><div id="emptySlots" class="col-span-full rounded-xl border border-dashed border-slate-800 py-16 text-center text-sm text-slate-500">暂无 Worker 槽位</div></div></section>
-    <section class="rounded-xl border border-slate-800 bg-slate-900/50"><div class="flex items-center justify-between border-b border-slate-800 px-4 py-3"><h2 class="font-semibold">流水线历史</h2><span id="historyHint" class="text-xs text-slate-500"></span></div><div class="overflow-x-auto"><table class="w-full min-w-[900px] text-left text-sm"><thead class="bg-slate-950/60 text-xs uppercase text-slate-500"><tr><th class="px-4 py-3">流水线 ID</th><th class="px-4 py-3">需求</th><th class="px-4 py-3">状态</th><th class="px-4 py-3">子任务</th><th class="px-4 py-3">打回</th><th class="px-4 py-3">创建时间</th></tr></thead><tbody id="pipelineBody" class="divide-y divide-slate-800"></tbody></table></div></section>
-  </main>
-  <template id="slotTemplate"><article class="slot-card overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg" data-slot=""><div class="flex items-start justify-between border-b border-slate-800 px-4 py-3"><div><div class="flex flex-wrap items-center gap-2"><span class="status-dot dot dot-offline"></span><span class="slot-id font-semibold text-cyan-300"></span><span class="role rounded-full bg-cyan-950 px-2 py-0.5 text-[10px] uppercase tracking-wide text-cyan-300"></span><span class="slot-status rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400"></span></div><div class="mt-1 text-xs text-slate-400"><span class="hostname"></span><span class="mx-1 text-slate-700">·</span><span class="workspace"></span></div></div><button class="kill-btn hidden rounded-md border border-red-800/70 px-2 py-1 text-xs text-red-300 hover:bg-red-950/60">强行终止</button></div><div class="px-4 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><div>阶段 <span class="phase ml-1 text-amber-300">空闲</span><span class="current-command ml-3 text-slate-200"></span></div><select class="slot-backend rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 outline-none focus:border-cyan-500" title="为该槽位单独选择执行后端"><option value="">后端: 默认</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy / CodeBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option></select></div><div class="bar px-4 pt-2"><button class="log-toggle action" type="button">结构化视图</button><span class="muted">Transcripts</span></div><pre class="terminal logs mt-2 h-48 overflow-auto bg-black/70 px-3 py-2 text-[11px] leading-5 text-slate-300"></pre><div class="transcript hidden mt-2 h-48 overflow-auto px-3 text-xs"></div><form class="task-form space-y-2 border-t border-slate-800 px-4 py-3"><input name="subdir" placeholder="子目录（可选）" class="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs outline-none focus:border-cyan-500"><div class="flex gap-2"><input required name="command" placeholder="单条命令，例如 pytest -q" class="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs outline-none focus:border-cyan-500"><button class="run-btn rounded-md bg-cyan-700 px-3 py-2 text-xs font-medium hover:bg-cyan-600 disabled:opacity-50">下发</button></div></form></article></template>
-  <div id="pipelineModal" class="fixed inset-0 z-30 hidden items-center justify-center bg-black/70 p-4"><div class="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-slate-700 bg-slate-900"><div class="flex items-center justify-between border-b border-slate-800 px-4 py-3"><div><h3 id="modalTitle" class="font-semibold">流水线详情</h3><div class="mt-1 flex gap-2"><button id="modalTranscriptToggle" class="action" type="button">结构化视图</button><button id="modalRawToggle" class="action" type="button">原始终端</button></div></div><button id="closeModal" class="text-2xl leading-none text-slate-400">×</button></div><div id="modalTranscript" class="transcript overflow-auto p-4 text-xs"></div><pre id="modalBody" class="terminal hidden overflow-auto whitespace-pre-wrap p-4 text-xs leading-5 text-slate-300"></pre></div></div>
-  <dialog id="providerModal" aria-labelledby="providerTitle">
-    <div class="bar sticky top-0 z-10 border-b border-slate-800 bg-slate-900 px-5 py-4">
-      <h3 id="providerTitle" class="mr-auto font-semibold">供应商管理</h3>
-      <button id="closeProviderModal" aria-label="关闭供应商管理" class="h-8 w-8 rounded-md text-2xl leading-none text-slate-400 hover:bg-slate-800 hover:text-white">×</button>
-    </div>
-    <div class="provider-columns">
-      <section class="min-w-0">
-        <div class="bar mb-2">
-          <h4 class="mr-auto text-sm font-medium">已配置供应商 <span id="providerCount" class="ml-1 text-slate-400">0</span></h4>
-          <button id="newProvider" class="btn small">＋ 新增供应商</button>
+      <div class="topbar-spacer"></div>
+      <div class="top-actions">
+        <button id="providerManage" type="button" class="pool-pill" aria-haspopup="dialog" title="打开供应商管理">
+          <span class="pool-pill-label">API 号卡池</span><span id="keyPool" class="pool-summary"><span class="pool-chip">请连接</span></span>
+        </button>
+        <div class="view-switch" aria-label="视图模式">
+          <button id="focusViewBtn" type="button" class="view-button active">聚焦对话</button>
+          <button id="gridViewBtn" type="button" class="view-button">多机同屏</button>
         </div>
-        <div id="providerListStatus" role="status" class="note empty:hidden mb-2"></div>
-        <div id="providerList" class="space-y-2"></div>
+      </div>
+    </header>
+
+    <aside id="sidebar" class="sidebar">
+      <section id="needsYouSection" class="sidebar-section needs-section">
+        <button id="needsYouAnchor" type="button" class="sidebar-heading"><span>Needs You</span><span class="heading-spacer"></span><span id="approvalCount" class="count-badge">0</span></button>
+        <div id="approvalInbox"><div class="needs-empty">暂无需要你拍板的任务</div></div>
       </section>
-      <form id="providerForm" autocomplete="off">
-        <fieldset id="providerFields">
-          <div class="bar"><h4 id="providerHeading" class="mr-auto text-sm font-semibold text-cyan-300">新增供应商</h4><span class="muted">保存后立即生效</span></div>
-          <label class="field">供应商名称<input id="providerName" class="control" placeholder="例如 OpenAI" required></label>
-          <label class="field">Base URL<input id="providerBase" type="url" required placeholder="https://api.openai.com" class="control" spellcheck="false" autocomplete="off"></label>
-          <label class="field">API Key<input id="providerKey" type="password" class="control" placeholder="输入 API Key" required autocomplete="new-password" spellcheck="false"><span id="keyHint" class="muted">只向主控提交，不在浏览器中保存。</span></label>
-          <div class="grid grid-cols-2 gap-3">
-            <label class="field">角色范围<select id="providerScope" class="control"><option value="all">全部角色</option><option value="planner">Planner · 规划</option><option value="coder">Coder · 编码</option><option value="reviewer">Reviewer · 审查</option></select></label>
-            <label class="field">优先级（数字越小越优先）<input id="providerPriority" class="control" type="number" min="-2147483648" max="2147483647" value="100" required></label>
+      <section class="sidebar-section">
+        <div class="sidebar-heading"><span>Online Agents</span><span class="heading-spacer"></span><span id="slotCount" class="count-badge">0</span></div>
+        <div id="agentList" class="agent-groups"><div class="needs-empty">等待 Worker 接入</div></div>
+      </section>
+      <section class="sidebar-section pipelines-section">
+        <div class="sidebar-heading"><span>Recent Pipelines</span><span class="heading-spacer"></span><button id="refreshBtn" type="button" class="action">刷新</button></div>
+        <div id="pipelineBody" class="pipeline-list"><div class="needs-empty">还没有协同流水线</div></div>
+      </section>
+      <div class="sidebar-foot">状态和日志通过 Dashboard WebSocket 实时同步</div>
+    </aside>
+
+    <main id="workspace" class="workspace">
+      <header class="workspace-header">
+        <div class="selected-info">
+          <div id="selectedSlotName" class="selected-name">选择一个 Agent 槽位</div>
+          <div id="selectedSlotMeta" class="selected-meta"><span>从左侧 Inbox 选择电脑</span></div>
+        </div>
+        <div class="workspace-actions">
+          <select id="workspaceBackendSelect" class="workspace-select" title="切换当前槽位的 Agent 后端">
+            <option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option>
+          </select>
+          <button id="focusKill" type="button" class="danger-button" disabled>强行终止</button>
+          <div class="transcript-switch" aria-label="日志视图">
+            <button id="focusTranscriptToggle" type="button" class="active">对话气泡</button>
+            <button id="focusRawToggle" type="button">原始终端</button>
           </div>
-          <label class="field">默认模型<input id="providerModel" class="control" placeholder="直接输入模型 ID，或测活后选择" autocomplete="off" spellcheck="false"></label>
-          <select id="discoveredModels" aria-label="从已拉取模型中选择" class="control" hidden></select>
-          <div id="providerProbeResult" class="note" role="status"></div>
-          <div class="bar justify-between border-t border-slate-800 pt-3">
-            <button type="button" id="probeProvider" class="btn">测活并拉取模型</button>
-            <button id="saveProvider" type="submit" class="btn primary">保存供应商</button>
-          </div>
-        </fieldset>
-      </form>
-    </div>
+        </div>
+      </header>
+
+      <section class="view-area">
+        <div id="focusView" class="focus-view"><div id="focusSlot" class="focus-slot"><div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div></div></div>
+        <div id="gridView" class="grid-view" hidden><div id="slotGrid" class="slot-grid"><div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div></div></div>
+      </section>
+
+      <section class="composer">
+        <div class="composer-tabs">
+          <button id="commandTab" type="button" class="composer-tab active">向当前电脑发命令</button>
+          <button id="pipelineTab" type="button" class="composer-tab">发起协同流水线</button>
+        </div>
+        <div id="commandPanel" class="composer-panel">
+          <form id="commandComposer" class="command-composer" autocomplete="off">
+            <span id="composerTarget" class="composer-target">未选择槽位</span>
+            <input name="subdir" class="control" placeholder="子目录（可选）">
+            <input name="command" class="control mono" required placeholder="输入要在当前电脑执行的命令，例如 pytest -q">
+            <button type="submit" class="primary-button">发送命令</button>
+          </form>
+        </div>
+        <div id="pipelinePanel" class="composer-panel" hidden>
+          <form id="pipelineForm" class="pipeline-grid" autocomplete="off">
+            <label class="field full">需求描述<textarea id="description" class="control" required rows="2" placeholder="描述需要开发的功能、验收标准和边界"></textarea></label>
+            <label class="field">目标仓库路径<input id="repoPath" class="control" required placeholder="Worker 工作区内的仓库路径"></label>
+            <label class="field">执行模型<select id="modelSelect" class="control"><option value="">模型自动匹配</option></select></label>
+            <label class="field">指定 Coder 槽位<select id="targetSlotSelect" class="control"><option value="">全部空闲 Coder</option></select></label>
+            <label class="field">全局 Agent 后端<select id="agentBackendSelect" class="control"><option value="">按各槽位设置</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option></select></label>
+            <label class="field">测试命令<input id="testCommand" class="control mono" value="pytest -q" placeholder="pytest -q"></label>
+            <label class="field">最大打回轮数<input id="maxRounds" class="control" type="number" min="0" max="20" value="3" required></label>
+            <div class="pipeline-actions"><label class="check-label"><input id="requireApproval" type="checkbox">执行前需人工确认</label><button id="submitPipeline" type="submit" class="primary-button">发起流水线</button></div>
+            <div id="pipelineState" class="composer-status full" role="status"></div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <template id="slotTemplate">
+    <article class="slot-card" data-slot="">
+      <div class="slot-card-head">
+        <div class="status-dot dot dot-offline"></div>
+        <div class="card-title-wrap"><div class="slot-card-title slot-id"></div><div class="slot-card-sub"><span class="role"></span><span>·</span><span class="hostname"></span><span>·</span><span class="workspace-path workspace"></span></div></div>
+        <div class="slot-card-status"><span class="slot-status">offline</span></div>
+      </div>
+      <div class="slot-card-tools"><span class="phase-label">阶段 <strong class="phase">空闲</strong></span><span class="current-command"></span><select class="slot-backend" title="为该槽位单独选择执行后端"><option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option></select></div>
+      <div class="slot-card-body"><pre class="terminal logs hidden"></pre><div class="transcript"></div></div>
+      <div class="slot-card-foot"><button type="button" class="log-toggle">原始终端</button><span class="foot-hint">Transcript · 实时日志</span><form class="task-form" autocomplete="off"><input name="subdir" placeholder="子目录"><input name="command" required placeholder="单条命令"><button type="submit" class="run-btn">下发</button></form><button type="button" class="danger-button kill-btn" hidden>终止</button></div>
+    </article>
+  </template>
+
+  <div id="pipelineModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-panel"><div class="modal-head"><h3 id="modalTitle">流水线详情</h3><div class="modal-toggles"><button id="modalTranscriptToggle" type="button" class="active">对话气泡</button><button id="modalRawToggle" type="button">原始数据</button></div><button id="closeModal" type="button" class="modal-close" aria-label="关闭">×</button></div><div class="modal-body"><div id="modalTranscript" class="modal-transcript"></div><pre id="modalBody" class="modal-raw hidden"></pre></div></div>
+  </div>
+
+  <dialog id="providerModal" aria-labelledby="providerTitle">
+    <div class="modal-head"><h3 id="providerTitle">供应商管理</h3><button id="closeProviderModal" type="button" class="modal-close" aria-label="关闭供应商管理">×</button></div>
+    <div class="provider-columns"><section><div style="display:flex;align-items:center;gap:8px;margin-bottom:9px"><strong style="font-size:13px;margin-right:auto">已配置供应商 <span id="providerCount" style="color:#8e98a8">0</span></strong><button id="newProvider" type="button" class="action">＋ 新增供应商</button></div><div id="providerListStatus" class="note"></div><div id="providerList" class="provider-list"></div></section><form id="providerForm" class="provider-form" autocomplete="off"><fieldset id="providerFields" style="border:0;padding:0;margin:0"><div style="display:flex;align-items:center;margin-bottom:12px"><strong id="providerHeading" style="color:#7dd3fc;font-size:13px;margin-right:auto">新增供应商</strong><span class="note">保存后立即生效</span></div><label class="field">供应商名称<input id="providerName" class="control" required placeholder="例如 OpenAI"></label><label class="field">Base URL<input id="providerBase" type="url" class="control" required placeholder="https://api.openai.com" autocomplete="off" spellcheck="false"></label><label class="field">API Key<input id="providerKey" type="password" class="control" required placeholder="输入 API Key" autocomplete="new-password" spellcheck="false"><span id="keyHint" class="note">只向主控提交，不在浏览器中保存。</span></label><div class="field-grid"><label class="field">角色范围<select id="providerScope" class="control"><option value="all">全部角色</option><option value="planner">Planner · 规划</option><option value="coder">Coder · 编码</option><option value="reviewer">Reviewer · 审查</option></select></label><label class="field">优先级<input id="providerPriority" class="control" type="number" min="-2147483648" max="2147483647" value="100" required></label></div><label class="field">默认模型<input id="providerModel" class="control" placeholder="模型 ID，可由测速自动填入" autocomplete="off" spellcheck="false"></label><select id="discoveredModels" class="control" aria-label="从已拉取模型中选择" hidden></select><div id="providerProbeResult" class="note"></div><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:13px;padding-top:12px;border-top:1px solid #303743"><button id="probeProvider" type="button" class="action">测活并拉取模型</button><button id="saveProvider" type="submit" class="primary-button">保存供应商</button></div></fieldset></form></div>
   </dialog>
+
 <script>
 (()=>{
- const $=(s,r=document)=>r.querySelector(s);
- const state={token:localStorage.getItem('agentWorkbenchToken')||'',ws:null,slots:new Map(),pipelines:new Map(),providers:[],approvals:[]};
- $('#tokenInput').value=state.token;
- const auth=()=>state.token?{Authorization:`Bearer ${state.token}`}:{};
- async function api(path,opt={}){
-   opt.headers={...(opt.body?{'Content-Type':'application/json'}:{}),...auth(),...(opt.headers||{})};
-   const r=await fetch(path,opt);
-   if(!r.ok){
-     const data=await r.json().catch(()=>({}));
-     throw new Error(typeof data.detail==='string'?data.detail:'HTTP '+r.status);
-   }
-   return r.status===204?null:r.json();
- }
- const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- function setConn(t,ok=false){
-   $('#connState').textContent=t;
-   $('#connState').className='rounded-full px-3 py-1 text-xs '+(ok?'bg-emerald-900/60 text-emerald-300':'bg-slate-800 text-slate-300');
- }
- function note(selector,text='',tone=''){
-   const el=$(selector);
-   el.textContent=text;
-   el.dataset.tone=tone;
- }
- const phaseLabel=phase=>({planner:'规划',coder:'编码',reviewer:'AI 审查结论',command:'运行测试',agent:'Agent'}[String(phase||'').toLowerCase()]||phase||'日志');
- function structuredHtml(logs=[]){
-   return (logs||[]).map((item,index)=>{const line=typeof item==='string'?item:(item.line??item.message??'');const stream=typeof item==='string'?'stdout':(item.stream||'stdout');const phase=typeof item==='string'?'':(item.phase||item.stage||'');return `<div class="transcript-card"><div class="mb-1 text-[10px] uppercase tracking-wider text-cyan-300">${esc(phaseLabel(phase))} · ${esc(stream)}</div><div>${esc(line)}</div></div>`}).join('')||'<div class="muted p-3">暂无结构化日志</div>';
- }
- function renderApprovals(items=[]){
-   state.approvals=items||[];
-   const box=$('#approvalInbox');
-   box.classList.toggle('has-items',state.approvals.length>0);
-   if(!state.approvals.length){box.replaceChildren();return;}
-   box.innerHTML='<div class="bar mb-3"><strong class="text-amber-200">待你确认</strong><span class="rounded-full bg-amber-700/40 px-2 py-0.5 text-xs">'+state.approvals.length+'</span><span class="muted">Needs You · 任务会在批准前保持暂停</span></div>'+state.approvals.map(a=>`<article class="approval-card rounded-lg p-3 mb-2" data-approval="${esc(a.subtask_id)}"><div class="bar"><strong class="mr-auto text-sm text-amber-100">${esc(a.subtask?.title||a.subtask_id)}</strong><span class="text-xs text-amber-300">${esc(a.kind||'人工确认')}</span></div><div class="mt-1 text-xs text-amber-100/80">${esc(a.reason||'需要人工确认')}</div>${a.diff?`<details class="mt-2 text-xs"><summary>git diff 摘要</summary><pre class="terminal mt-1 max-h-32 overflow-auto whitespace-pre-wrap">${esc(String(a.diff).slice(0,5000))}</pre></details>`:''}${a.test_output?`<details class="mt-2 text-xs"><summary>测试输出</summary><pre class="terminal mt-1 max-h-24 overflow-auto whitespace-pre-wrap">${esc(String(a.test_output).slice(0,5000))}</pre></details>`:''}<div class="mt-3 flex flex-wrap gap-2"><button class="action approval-approve" data-id="${esc(a.subtask_id)}">批准通过</button><button class="action approval-rework" data-id="${esc(a.subtask_id)}">打回重修</button><button class="action delete approval-terminate" data-id="${esc(a.subtask_id)}">终止</button></div></article>`).join('');
-   box.querySelectorAll('.approval-approve').forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'approve',''));
-   box.querySelectorAll('.approval-rework').forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'rework',prompt('请填写整改意见（可留空）','')||''));
-   box.querySelectorAll('.approval-terminate').forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'terminate',prompt('请填写终止原因（可留空）','')||''));
- }
- async function resolveApproval(id,decision,feedback){try{const d=await api('/api/approvals/'+encodeURIComponent(id),{method:'POST',body:JSON.stringify({decision,feedback})});renderApprovals(d.approvals||[])}catch(e){alert('审批操作失败：'+e.message)}}
- function notifyApproval(){
-   if(!state.approvals.length||!('Notification' in window))return;
-   if(Notification.permission==='granted')new Notification('多 Agent 工作台有待确认任务',{body:state.approvals[0].reason||'请打开工作台处理'});
-   else if(Notification.permission==='default')Notification.requestPermission();
- }
- const enabled=p=>p.enabled!==false&&p.enabled!==0&&p.status!=='disabled';
- const modelsOf=p=>Array.isArray(p.models)?[...new Set(p.models.filter(m=>typeof m==='string'&&m.trim()))]:[];
- function renderKeys(keys=[]){
-   const el=$('#keyPool');
-   el.replaceChildren();
-   if(!keys.length)el.textContent='尚未配置供应商';
-   for(const k of keys){
-     const secs=Math.ceil(Number(k.cooldown_remaining||0));
-     const off=!enabled(k);
-     const available=k.available!==false&&k.status!=='unavailable';
-     const label=off?'停用':secs>0?'冷却 '+secs+'s':available?'可用':'不可用';
-     const color=off?'border-slate-700 text-slate-400':secs>0?'border-amber-800 text-amber-300':available?'border-emerald-900 text-emerald-300':'border-red-800 text-red-300';
-     const chip=document.createElement('span');
-     chip.className='rounded-md border px-2.5 py-1 text-xs '+color;
-     chip.textContent=[k.name,k.masked_key||'••••'+String(k.suffix||'****').slice(-4),label,(k.calls??k.total_calls??0)+' 次'].filter(Boolean).join(' · ');
-     el.append(chip);
-   }
- }
- function renderModels(providers){
-   const models=[...new Set(providers.filter(enabled).flatMap(p=>p.chat_models??[...modelsOf(p),p.default_model]).filter(Boolean))].sort();
-   const select=$('#modelSelect'), current=select.value;
-   if(JSON.stringify(models)===JSON.stringify(Array.from(select.options).slice(1).map(o=>o.value)))return;
-   select.replaceChildren(new Option('模型自动匹配',''),...models.map(m=>new Option(m,m)));
-   if(models.includes(current))select.value=current;
- }
- function renderProviders(providers=[]){
-   renderModels(providers);
-   const list=$('#providerList');
-   const next=providers.map(({id,name,masked_key,base_url,default_model,role_scope,priority,enabled,models})=>({id:String(id),name,masked_key,base_url,default_model,role_scope,priority,enabled,models}));
-   if(list.childElementCount&&JSON.stringify(next)===JSON.stringify(state.providers))return;
-   state.providers=next;
-   $('#providerCount').textContent=next.length;
-   list.innerHTML=next.map(p=>{
-     const on=enabled(p), models=modelsOf(p);
-     return `<article class="provider-row rounded-xl border border-slate-700 bg-slate-950/50 p-3">
-       <div class="bar"><strong class="mr-auto text-sm text-slate-100">${esc(p.name)}</strong>
-         <span class="text-xs ${on?'text-emerald-300':'text-slate-400'}">● ${on?'启用':'停用'}</span></div>
-       <div class="muted mt-1">${esc(p.base_url)}</div>
-       <div class="muted mt-1">${esc(p.masked_key||'未配置')} · ${esc(p.role_scope||'all')} · 优先级 ${esc(p.priority??100)}</div>
-       <div class="mt-2 text-xs text-cyan-200">默认模型 · ${esc(p.default_model||'自动匹配')}</div>
-       ${models.length?`<details class="muted mt-1"><summary class="cursor-pointer">已拉取 ${models.length} 个模型</summary>${esc(models.join(' · '))}</details>`:'<span class="muted">未拉取模型</span>'}
-       <div class="mt-3 flex flex-wrap gap-2">
-         <button class="action" data-provider-edit="${esc(p.id)}">编辑</button>
-         <button class="action" data-provider-probe="${esc(p.id)}">测速</button>
-         <button class="action" data-provider-toggle="${esc(p.id)}">${on?'停用':'启用'}</button>
-         <button class="action delete" data-provider-delete="${esc(p.id)}">删除</button>
-       </div>
-     </article>`;
-   }).join('')||'<div class="muted rounded-xl border border-dashed border-slate-700 p-5 text-center">暂无供应商。填写名称、地址和 API Key 即可添加。</div>';
- }
- const modal=$('#providerModal'), form=$('#providerForm'), keyInput=$('#providerKey'), baseInput=$('#providerBase'), modelInput=$('#providerModel');
- const cleanUrl=url=>url.trim().replace(/\/+$/,'');
- let draft={},version=0,poolVersion=0;
- function modelChoices(models){
-   draft.models=modelsOf({models});
-   const choices=$('#discoveredModels');
-   choices.hidden=!draft.models.length;
-   choices.replaceChildren(new Option('从 '+draft.models.length+' 个模型中选择…',''),...draft.models.map(m=>new Option(m,m)));
- }
- $('#discoveredModels').onchange=e=>{
-   if(e.target.value)modelInput.value=e.target.value;
-   e.target.value='';
- };
- function keyRule(){
-   const changed=draft.id&&cleanUrl(baseInput.value)!==draft.base;
-   keyInput.required=!draft.id||!!changed;
-   keyInput.placeholder=keyInput.required?'请输入 API Key':'留空保持原 Key';
-   $('#keyHint').textContent=changed?'地址已变更，请重新输入对应的 API Key。':draft.id?'已保存 '+(draft.mask||'密钥')+'，留空保持不变。':'提交给主控后，浏览器不会保存 API Key。';
- }
- function editProvider(p={}){
-   ++version;
-   form.reset();
-   $('#providerFields').disabled=false;
-   $('#probeProvider').disabled=$('#saveProvider').disabled=false;
-   draft={id:p.id,base:cleanUrl(p.base_url||''),mask:p.masked_key};
-   $('#providerHeading').textContent=p.id?'编辑供应商':'新增供应商';
-   $('#providerName').value=p.name||'';
-   baseInput.value=draft.base;
-   keyInput.value='';
-   $('#providerScope').value=p.role_scope||'all';
-   $('#providerPriority').value=p.priority??100;
-   modelInput.value=p.default_model||'';
-   modelChoices(p.models);
-   keyRule();
-   note('#providerProbeResult');
- }
- function changeCredentials(e){
-   ++version;
-   if(e.target===baseInput&&draft.id)keyInput.value='';
-   modelInput.value='';
-   modelChoices([]);
-   $('#probeProvider').disabled=$('#saveProvider').disabled=false;
-   note('#providerProbeResult');
-   keyRule();
- }
- keyInput.oninput=baseInput.oninput=changeCredentials;
- function validCredentials(){
-   keyRule();
-   if(!baseInput.reportValidity())return false;
-   const addr=new URL(baseInput.value);
-   if(!['https:','http:'].includes(addr.protocol)||addr.username||addr.password||addr.search||addr.hash){
-     note('#providerProbeResult','请填写不含账号、查询或片段的 HTTP(S) 地址。','error');
-     return false;
-   }
-   if(keyInput.value.trim()&&!/^[!-~]+$/.test(keyInput.value.trim())){
-     note('#providerProbeResult','API Key 应使用可见的 ASCII 字符，且不含空格。','error');
-     keyInput.focus();
-     return false;
-   }
-   if(keyInput.required&&!keyInput.value.trim()){
-     note('#providerProbeResult','请填写对应的 API Key。','error');
-     keyInput.focus();
-     return false;
-   }
-   return true;
- }
- function poolUpdate(data){
-   poolVersion++;
-   renderKeys(data.providers||data.keys||data.pool||[]);
-   if(data.providers)renderProviders(data.providers);
-   if(data.approvals)renderApprovals(data.approvals);
- }
- async function reloadPool(){
-   const ticket=++poolVersion;
-   try{
-     const data=await api('/api/pool');
-     if(ticket===poolVersion)poolUpdate(data);
-   }catch(e){
-     if(ticket===poolVersion&&modal.open)note('#providerListStatus','加载失败：'+(e.message||'请检查连接和 HUB_TOKEN。'),'error');
-   }
- }
- function probeReport(d){
-   if(!d.ok)return '测活失败 · '+(d.error||d.status_code||'请检查地址与密钥');
-   return '可用 · '+d.latency_ms+' ms · '+modelsOf(d).length+' 个模型'+(d.recommended_model===''?' · 未识别到对话模型':'');
- }
- $('#probeProvider').onclick=async()=>{
-   if(!validCredentials())return;
-   const ticket=++version;
-   const body=keyInput.value.trim()?{base_url:cleanUrl(baseInput.value),api_key:keyInput.value.trim()}:{provider_id:draft.id};
-   $('#probeProvider').disabled=$('#saveProvider').disabled=true;
-   note('#providerProbeResult','正在测活并获取模型…');
-   try{
-     const d=await api('/api/providers/probe',{method:'POST',body:JSON.stringify(body)});
-     if(ticket!==version)return;
-     note('#providerProbeResult',probeReport(d)+(d.ok&&body.api_key?' · 保存后生效':''),d.ok?'ok':'error');
-     if(d.ok){
-       modelChoices(d.models);
-       if(!draft.models.includes(modelInput.value.trim()))modelInput.value=d.recommended_model??draft.models[0]??'';
-       if(body.provider_id)reloadPool();
-     }
-   }catch(e){
-     if(ticket===version)note('#providerProbeResult','测活失败：'+(e.message||'请检查地址、密钥和主控连接。'),'error');
-   }finally{
-     if(ticket===version)$('#probeProvider').disabled=$('#saveProvider').disabled=false;
-   }
- };
- form.onsubmit=async e=>{
-   e.preventDefault();
-   if(!validCredentials()||$('#saveProvider').disabled)return;
-   const {id,models}=draft, ticket=++version;
-   const body={name:$('#providerName').value.trim(),base_url:cleanUrl(baseInput.value),role_scope:$('#providerScope').value,priority:$('#providerPriority').valueAsNumber,default_model:modelInput.value.trim(),models};
-   if(!body.name){$('#providerName').focus();return}
-   if(keyInput.value.trim())body.api_key=keyInput.value.trim();
-   $('#providerFields').disabled=true;
-   note('#providerProbeResult','正在保存…');
-   try{
-     const d=await api(id?'/api/providers/'+encodeURIComponent(id):'/api/providers',{method:id?'PUT':'POST',body:JSON.stringify(body)});
-     if(ticket!==version)return;
-     editProvider(d.provider);
-     note('#providerProbeResult','已保存，供应商配置已生效。','ok');
-     reloadPool();
-   }catch(e){
-     if(ticket===version){
-       $('#providerFields').disabled=false;
-       note('#providerProbeResult','保存失败：'+(e.message||'请检查配置及连接。'),'error');
-     }
-   }
- };
- function focusProvider(p){
-   editProvider(p);
-   $('#providerName').focus();
-   form.scrollIntoView({block:'nearest'});
- }
- $('#providerList').onclick=async e=>{
-   const b=e.target.closest('button');
-   if(!b)return;
-   const data=b.dataset;
-   const id=data.providerEdit||data.providerProbe||data.providerToggle||data.providerDelete;
-   const p=state.providers.find(row=>row.id===id);
-   if(!p)return;
-   note('#providerListStatus');
-   if(data.providerEdit)return focusProvider(p);
-   if(data.providerDelete&&!confirm('确定删除供应商「'+p.name+'」？'))return;
-   const url='/api/providers/'+encodeURIComponent(id);
-   b.disabled=true;
-   try{
-     if(data.providerProbe){
-       note('#providerListStatus','正在测试已保存的供应商…');
-       const d=await api('/api/providers/probe',{method:'POST',body:JSON.stringify({provider_id:id})});
-       note('#providerListStatus',p.name+' · '+probeReport(d),d.ok?'ok':'error');
-       if(d.ok&&draft.id===id&&!keyInput.value&&cleanUrl(baseInput.value)===draft.base){
-         modelChoices(d.models);
-         if(!modelInput.value)modelInput.value=d.provider?.default_model??d.recommended_model??draft.models[0]??'';
-       }
-     }else if(data.providerToggle){
-       await api(url+'/toggle',{method:'POST',body:JSON.stringify({enabled:!enabled(p)})});
-     }else{
-       await api(url,{method:'DELETE'});
-       if(draft.id===id)editProvider();
-     }
-     reloadPool();
-   }catch(e){note('#providerListStatus','操作失败，请检查主控连接。','error')}
-   finally{b.disabled=false}
- };
- $('#providerManage').onclick=()=>{
-   if(!state.token){$('#tokenInput').focus();setConn('请先连接');return}
-   editProvider();
-   note('#providerListStatus');
-   modal.showModal();
-   reloadPool();
- };
- $('#newProvider').onclick=()=>focusProvider();
- $('#closeProviderModal').onclick=()=>modal.close();
- modal.onclose=()=>editProvider();
- function ensureSlot(s){let c=state.slots.get(s.slot_id);if(c)return c;const f=$('#slotTemplate').content.cloneNode(true);c=f.querySelector('.slot-card');c.dataset.slot=s.slot_id;c.querySelector('.slot-id').textContent=s.slot_id;c.querySelector('.task-form').onsubmit=e=>{e.preventDefault();runTask(c)};c.querySelector('.kill-btn').onclick=()=>killTask(c);c.querySelector('.slot-backend').onchange=e=>setSlotBackend(c.dataset.slot,e.target.value);c.querySelector('.log-toggle').onclick=()=>{const raw=c.querySelector('.logs'),structured=c.querySelector('.transcript');const show=structured.classList.toggle('hidden');raw.classList.toggle('hidden',!show);c.querySelector('.log-toggle').textContent=show?'原始终端':'结构化视图'};$('#slotGrid').appendChild(f);c=$(`[data-slot="${CSS.escape(s.slot_id)}"]`);state.slots.set(s.slot_id,c);return c}
- function updateSlot(s){const c=ensureSlot(s);c.querySelector('.slot-id').textContent=s.slot_id;c.querySelector('.hostname').textContent=s.host_name||s.hostname||'未知主机';c.querySelector('.workspace').textContent=s.workspace||'';c.querySelector('.role').textContent=s.role||'general';const st=s.status||'offline';c.querySelector('.slot-status').textContent=st;c.querySelector('.status-dot').className=`status-dot dot dot-${st}`;c.querySelector('.phase').textContent=s.current_stage||s.phase||s.current_phase||(st==='idle'?'空闲':st);c.querySelector('.current-command').textContent=s.command||s.current_command||'';c.querySelector('.kill-btn').classList.toggle('hidden',st!=='busy');c.querySelector('.run-btn').disabled=st==='busy';const sb=c.querySelector('.slot-backend');if(sb){const bv=s.agent_backend||(s.agent_mode==='cli'&&s.agent_cli?'cli:'+s.agent_cli:(s.agent_mode||''));if(sb.value!==bv)sb.value=bv;}if(Array.isArray(s.logs)){c._logs=s.logs;c.querySelector('.logs').textContent=s.logs.map(x=>typeof x==='string'?x:`[${x.stream||'stdout'}] ${x.line||''}`).join('\n');c.querySelector('.transcript').innerHTML=structuredHtml(s.logs)}}
- function renderSlots(list=[]){$('#emptySlots').classList.toggle('hidden',list.length>0);list.forEach(updateSlot);$('#slotCount').textContent=list.length;const sel=$('#targetSlotSelect');if(sel){const prev=sel.value;const coders=list.filter(x=>['coder','general'].includes(String(x.role||'').toLowerCase()));sel.innerHTML='<option value="">全部空闲 Coder</option>'+coders.map(x=>`<option value="${esc(x.slot_id)}">${esc(x.slot_id)} (${esc(x.host_name||x.hostname||'')})</option>`).join('');if(coders.some(x=>x.slot_id===prev))sel.value=prev;}}
- async function setSlotBackend(slotId,val){let agent_mode='',agent_cli='';if(val==='api'){agent_mode='api';}else if(val.startsWith('cli:')){agent_mode='cli';agent_cli=val.slice(4);}try{await api(`/api/slots/${encodeURIComponent(slotId)}/backend`,{method:'POST',body:JSON.stringify({agent_mode,agent_cli})})}catch(e){alert(`切换后端失败：${e.message}`)}}
- function appendLog(m){const id=m.slot_id||m.slot?.slot_id;if(!id)return;let c=state.slots.get(id);if(!c){updateSlot({slot_id:id,status:'offline'});c=state.slots.get(id)}const p=c.querySelector('.logs');p.textContent+=(p.textContent?'\n':'')+`[${m.stream||'stdout'}] ${m.line??m.message??''}`;p.scrollTop=p.scrollHeight;const logs=c._logs||(c._logs=[]);logs.push(m);c.querySelector('.transcript').innerHTML=structuredHtml(logs)}
- function fmtTime(v){if(v==null)return '—';const d=typeof v==='number'?new Date(v*1000):new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleString()}
- function renderPipeline(p){const id=p.pipeline_id||p.id;if(!id)return;state.pipelines.set(id,p);let tr=$(`tr[data-pipeline="${CSS.escape(id)}"]`);if(!tr){tr=document.createElement('tr');tr.dataset.pipeline=id;tr.className='cursor-pointer hover:bg-slate-800/60';tr.onclick=()=>openPipeline(p);$('#pipelineBody').prepend(tr)}const subs=p.subtasks||p.tasks||[];const rejects=p.reject_count??p.review_round??((p.reviews||[]).filter(x=>String(x.decision||'').toUpperCase()==='REJECT').length);const description=p.description||p.requirement||'';tr.innerHTML=`<td class="px-4 py-3 mono text-xs text-cyan-300">${esc(id)}</td><td class="max-w-md truncate px-4 py-3" title="${esc(description)}">${esc(description)}</td><td class="px-4 py-3"><span class="rounded-full bg-slate-800 px-2 py-1 text-xs">${esc(p.status||'unknown')}</span></td><td class="px-4 py-3">${esc(subs.length)}</td><td class="px-4 py-3">${esc(rejects)}</td><td class="px-4 py-3 text-xs text-slate-400">${esc(fmtTime(p.created_at))}</td>`}
- function renderPipelineTranscript(p){const entries=[];(p.logs||[]).forEach(x=>entries.push({phase:x.phase||x.stream||'运行',stream:x.stream||'stdout',line:x.line||''}));(p.reviews||[]).forEach(x=>entries.push({phase:'AI 审查结论',stream:x.decision||'review',line:x.feedback||''}));(p.subtasks||[]).forEach(x=>{if(x.test_output)entries.push({phase:'运行测试',stream:'test',line:x.test_output});if(x.diff)entries.push({phase:'读/写文件',stream:'git diff',line:x.diff.slice(0,12000)});});$('#modalTranscript').innerHTML=structuredHtml(entries)}
- async function openPipeline(p){const id=p.pipeline_id||p.id;$('#modalTitle').textContent=`流水线详情 · ${id}`;$('#modalBody').textContent='读取中…';$('#modalTranscript').innerHTML='<div class="muted p-3">读取中…</div>';$('#pipelineModal').classList.remove('hidden');$('#pipelineModal').classList.add('flex');try{const full=await api(`/api/pipelines/${encodeURIComponent(id)}`);$('#modalBody').textContent=JSON.stringify(full,null,2);renderPipelineTranscript(full)}catch(e){$('#modalBody').textContent=JSON.stringify(p,null,2);renderPipelineTranscript(p)}}
- async function refresh(){
-   if(!state.token){setConn('请先连接');return}
-   try{
-     const d=await api('/api/state');
-     renderSlots(d.slots||[]);
-     poolUpdate(d);
-     (d.pipelines||[]).forEach(renderPipeline);
-   }catch(e){setConn('接口错误')}
- }
- function connect(){
-   if(state.ws)state.ws.close();
-   state.ws=null;
-   poolUpdate({providers:[]});
-   $('#keyPool').textContent='请连接工作台';
-   if(!state.token){setConn('请输入 Token');return}
-   const proto=location.protocol==='https:'?'wss':'ws';
-   const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);
-   state.ws=socket;
-   setConn('连接中…');
-   socket.onopen=()=>{if(state.ws===socket)setConn('已连接',true)};
-   socket.onclose=()=>{if(state.ws===socket)setConn('已断开')};
-   socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};
-   socket.onmessage=e=>{
-     if(state.ws!==socket)return;
-     let m;try{m=JSON.parse(e.data)}catch{return}
-     const t=m.type||m.event;
-     if(t==='snapshot'){
-       renderSlots(m.slots||[]);
-       poolUpdate(m);renderApprovals(m.approvals||[]);
-       (m.pipelines||[]).forEach(renderPipeline);
-     }else if(t==='slot_update'||t==='slot_state'||t==='worker_status')updateSlot(m.slot||m);
-     else if(t==='log')appendLog(m);
-     else if(t==='pipeline_update'||t==='pipeline_state')renderPipeline(m.pipeline||m);
-     else if(t==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval();}
-     else if(t==='approval_resolved'){const resolvedId=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==resolvedId&&x.status==='pending'));}
-     else if(t==='providers_updated'||t==='keys'||t==='key_pool')poolUpdate(m);
-   };
- }
- async function runTask(c){const fd=new FormData(c.querySelector('.task-form'));try{await api(`/api/slots/${encodeURIComponent(c.dataset.slot)}/command`,{method:'POST',body:JSON.stringify({subdir:fd.get('subdir')||'',command:fd.get('command')})});c.querySelector('input[name=command]').value=''}catch(e){alert(`下发失败：${e.message}`)}}
- async function killTask(c){if(!confirm(`确认终止 ${c.dataset.slot} 当前任务？`))return;try{await api(`/api/slots/${encodeURIComponent(c.dataset.slot)}/kill`,{method:'POST'})}catch(e){alert(`终止失败：${e.message}`)}}
- $('#pipelineForm').onsubmit=async e=>{
-   e.preventDefault();
-   const requirement=$('#description').value.trim();
-   if(!state.token){setConn('请先连接');$('#tokenInput').focus();return}
-   if(!requirement||!$('#repoPath').value.trim()){note('#pipelineState','请填写需求与仓库路径。','error');return}
-   const backendChoice=$('#agentBackendSelect')?.value||'';
-   let agent_mode='',agent_cli='';
-   if(backendChoice==='api'){agent_mode='api';}else if(backendChoice.startsWith('cli:')){agent_mode='cli';agent_cli=backendChoice.slice(4);}
-   const targetSlot=$('#targetSlotSelect')?.value||'';
-   const payload={requirement,description:requirement,repo_path:$('#repoPath').value.trim(),test_command:$('#testCommand').value.trim(),max_rounds:$('#maxRounds').valueAsNumber,model:$('#modelSelect').value,agent_mode,agent_cli,target_slots:targetSlot?[targetSlot]:[],require_approval:$('#requireApproval').checked};
-   $('#submitPipeline').disabled=true;
-   try{
-     const p=await api('/api/pipelines',{method:'POST',body:JSON.stringify(payload)});
-     renderPipeline(p);
-     note('#pipelineState','已创建 · '+String(p.pipeline_id||p.id||'').slice(0,8),'ok');
-     $('#description').value='';
-   }catch(err){note('#pipelineState','创建失败 · '+err.message,'error')}
-   finally{$('#submitPipeline').disabled=false}
- };
- $('#connectionForm').onsubmit=e=>{
-   e.preventDefault();
-   state.token=$('#tokenInput').value.trim();
-   if(state.token)localStorage.setItem('agentWorkbenchToken',state.token);
-   else localStorage.removeItem('agentWorkbenchToken');
-   connect();
- };
- $('#refreshBtn').onclick=refresh;
- $('#closeModal').onclick=()=>{$('#pipelineModal').classList.add('hidden');$('#pipelineModal').classList.remove('flex')};
- $('#modalTranscriptToggle').onclick=()=>{$('#modalTranscript').classList.remove('hidden');$('#modalBody').classList.add('hidden')};
- $('#modalRawToggle').onclick=()=>{$('#modalBody').classList.remove('hidden');$('#modalTranscript').classList.add('hidden')};
- setInterval(()=>{if(state.token)reloadPool()},5000);
- if(state.token)connect();
+  const $=(s,r=document)=>r.querySelector(s);
+  const $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+  const state={token:localStorage.getItem('agentWorkbenchToken')||'',ws:null,slots:new Map(),pipelines:new Map(),providers:[],approvals:[],selectedSlotId:null,viewMode:localStorage.getItem('agentWorkbenchView')||'focus',slotLogMode:new Map(),focusLogMode:'structured'};
+  $('#tokenInput').value=state.token;
+  const auth=()=>state.token?{Authorization:`Bearer ${state.token}`}:{};
+  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  async function api(path,opt={}){opt.headers={...(opt.body?{'Content-Type':'application/json'}:{}),...auth(),...(opt.headers||{})};const r=await fetch(path,opt);if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(typeof d.detail==='string'?d.detail:'HTTP '+r.status)}return r.status===204?null:r.json()}
+  function setConn(text,ok=false){const el=$('#connState');el.className='status-pill '+(ok?'connected':'disconnected');el.innerHTML=`<span class="status-indicator"></span><span>${esc(text)}</span>`}
+  function note(selector,text='',tone=''){const el=$(selector);if(!el)return;el.textContent=text;el.dataset.tone=tone}
+  const backendLabel=id=>({api:'API 号卡池','cli:codebuddy':'WorkBuddy','cli:codex':'Codex CLI','cli:claude':'Claude Code','cli:gemini':'Gemini CLI','cli:aider':'Aider CLI'}[String(id||'')]||'默认');
+  const phaseLabel=value=>({planner:'规划',coder:'编码',reviewer:'审查',command:'命令',agent:'AI 对话',executing:'执行中'}[String(value||'').toLowerCase()]||String(value||'日志'));
+  const stageFor=slot=>slot.current_stage||slot.phase||slot.current_phase||(slot.status==='idle'?'空闲':slot.status||'未知');
+  const enabled=p=>p.enabled!==false&&p.enabled!==0&&p.status!=='disabled';
+  const modelsOf=p=>Array.isArray(p.models)?[...new Set(p.models.filter(m=>typeof m==='string'&&m.trim()))]:[];
+  function classifyLog(item){const line=typeof item==='string'?item:String(item?.line??item?.message??'');const lower=line.toLowerCase();const phase=String(item?.phase||item?.stage||'').toLowerCase();const role=String(item?.role||'').toLowerCase();if(/pass|reject|审查|review/.test(lower)||phase==='reviewer'||role==='reviewer')return {kind:lower.includes('reject')?'review-reject':'review-pass',title:'AI 审查结论'};if(/running final test|pytest|npm test|测试|test exit|passed|failed/.test(lower)||phase==='command'||phase==='test')return {kind:'test',title:'运行测试'};if(/read |wrote |write |git diff|读文件|写文件|文件/.test(lower))return {kind:'files',title:'读 / 写文件'};if(phase==='planner'||role==='planner')return {kind:'planning',title:'规划'};if(phase==='agent'||role==='coder')return {kind:'ai',title:'AI 对话'};return {kind:'system',title:'系统消息'}}
+  function structuredHtml(logs=[]){if(!logs.length)return '<div class="needs-empty">暂无日志，等待 Agent 开始工作</div>';return logs.map((item,index)=>{const line=typeof item==='string'?item:String(item?.line??item?.message??'');const stream=typeof item==='string'?'stdout':String(item?.stream||'stdout');const info=classifyLog(item);const body=esc(line);const head=`<div class="bubble-head"><strong>${esc(info.title)}</strong><span class="bubble-stream">${esc(stream)}</span></div>`;if(info.kind==='files')return `<details class="transcript-bubble files"><summary>${head}展开查看文件操作</summary><div>${body}</div></details>`;return `<div class="transcript-bubble ${info.kind}">${head}<div>${body}</div></div>`}).join('')}
+  function backendOptions(){return '<option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option>'}
+  function renderKeys(keys=[]){const el=$('#keyPool');if(!keys.length){el.innerHTML='<span class="pool-chip">尚未配置供应商</span>';return}el.innerHTML=keys.map(k=>{const secs=Math.ceil(Number(k.cooldown_remaining||0));const off=!enabled(k);const available=k.available!==false&&k.status!=='unavailable';const text=off?'停用':secs>0?`冷却 ${secs}s`:available?'可用':'不可用';return `<span class="pool-chip" title="${esc(k.name||'供应商')}"><span>${esc(k.name||'供应商')}</span><span style="color:${off?'#8e98a8':secs>0?'#f2c66d':available?'#65d69a':'#fb7185'}">${esc(text)}</span><span class="mono" style="color:#7d899b">${esc(k.masked_key||'••••')}</span></span>`}).join('')}
+  function renderModels(providers){const models=[...new Set(providers.filter(enabled).flatMap(p=>p.chat_models??[...modelsOf(p),p.default_model]).filter(Boolean))].sort();const select=$('#modelSelect');const current=select.value;select.replaceChildren(new Option('模型自动匹配',''),...models.map(m=>new Option(m,m)));if(models.includes(current))select.value=current}
+  function renderProviders(providers=[]){renderModels(providers);const list=$('#providerList');const next=providers.map(({id,name,masked_key,base_url,default_model,role_scope,priority,enabled,models})=>({id:String(id),name,masked_key,base_url,default_model,role_scope,priority,enabled,models}));state.providers=next;$('#providerCount').textContent=next.length;list.innerHTML=next.map(p=>{const on=enabled(p),models=modelsOf(p);return `<article class="provider-row"><div style="display:flex;gap:8px;align-items:center"><strong style="font-size:12px;margin-right:auto">${esc(p.name)}</strong><span style="font-size:10px;color:${on?'#65d69a':'#8e98a8'}">● ${on?'启用':'停用'}</span></div><div class="note" style="margin-top:4px">${esc(p.base_url)}</div><div class="note" style="margin-top:3px">${esc(p.masked_key||'未配置')} · ${esc(p.role_scope||'all')} · 优先级 ${esc(p.priority??100)}</div><div style="font-size:11px;color:#a5b4fc;margin-top:7px">默认模型 · ${esc(p.default_model||'自动匹配')}</div>${models.length?`<details class="note" style="margin-top:5px"><summary>已拉取 ${models.length} 个模型</summary>${esc(models.join(' · '))}</details>`:'<span class="note">未拉取模型</span>'}<div class="provider-actions"><button type="button" data-provider-edit="${esc(p.id)}">编辑</button><button type="button" data-provider-probe="${esc(p.id)}">测速</button><button type="button" data-provider-toggle="${esc(p.id)}">${on?'停用':'启用'}</button><button type="button" class="delete" data-provider-delete="${esc(p.id)}">删除</button></div></article>`}).join('')||'<div class="needs-empty">暂无供应商。填写名称、地址和 API Key 即可添加。</div>'}
+  function renderApprovals(items=[]){state.approvals=items||[];const section=$('#needsYouSection');const count=$('#approvalCount');count.textContent=state.approvals.length;count.classList.toggle('hot',state.approvals.length>0);section.classList.toggle('has-items',state.approvals.length>0);const box=$('#approvalInbox');if(!state.approvals.length){box.innerHTML='<div class="needs-empty">暂无需要你拍板的任务</div>';return}box.innerHTML=state.approvals.map(a=>`<article class="approval-card" data-approval="${esc(a.subtask_id)}"><strong>${esc(a.subtask?.title||a.subtask_id)}</strong><div class="approval-reason">${esc(a.reason||'需要人工确认')} · ${esc(a.kind||'人工审批')}</div>${a.diff?`<details style="margin-top:7px;font-size:10px"><summary>git diff 摘要</summary><pre class="terminal" style="height:auto;max-height:120px;margin-top:5px">${esc(String(a.diff).slice(0,5000))}</pre></details>`:''}${a.test_output?`<details style="margin-top:7px;font-size:10px"><summary>测试输出</summary><pre class="terminal" style="height:auto;max-height:90px;margin-top:5px">${esc(String(a.test_output).slice(0,4000))}</pre></details>`:''}<div class="approval-actions"><button type="button" class="approval-approve" data-id="${esc(a.subtask_id)}">批准通过</button><button type="button" class="approval-rework" data-id="${esc(a.subtask_id)}">打回重修</button><button type="button" class="approval-terminate" data-id="${esc(a.subtask_id)}">终止</button></div></article>`).join('');$$('.approval-approve',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'approve',''));$$('.approval-rework',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'rework',prompt('请填写整改意见（可留空）','')||''));$$('.approval-terminate',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'terminate',prompt('请填写终止原因（可留空）','')||''))}
+  async function resolveApproval(id,decision,feedback){try{const d=await api('/api/approvals/'+encodeURIComponent(id),{method:'POST',body:JSON.stringify({decision,feedback})});renderApprovals(d.approvals||[])}catch(e){alert('审批操作失败：'+e.message)}}
+  function notifyApproval(){if(!state.approvals.length||!('Notification' in window))return;if(Notification.permission==='granted')new Notification('多 Agent 工作台有待确认任务',{body:state.approvals[0].reason||'请打开工作台处理'});else if(Notification.permission==='default')Notification.requestPermission()}
+  function updateCard(card,slot){const status=slot.status||'offline';card.dataset.slot=slot.slot_id;card.querySelector('.slot-id').textContent=slot.slot_id||'未命名槽位';card.querySelector('.hostname').textContent=slot.host_name||slot.hostname||'未知主机';card.querySelector('.workspace').textContent=slot.workspace||'';card.querySelector('.role').textContent=slot.role||'general';card.querySelector('.slot-status').textContent=status;card.querySelector('.status-dot').className=`status-dot dot dot-${status}`;card.querySelector('.phase').textContent=phaseLabel(stageFor(slot));card.querySelector('.current-command').textContent=slot.current_command||slot.command||'';card.querySelector('.kill-btn').hidden=status!=='busy';card.querySelector('.run-btn').disabled=status==='busy';const select=card.querySelector('.slot-backend');const backend=slot.agent_backend||(slot.agent_mode==='cli'&&slot.agent_cli?`cli:${slot.agent_cli}`:(slot.agent_mode||''));select.innerHTML=backendOptions();select.value=backend;const mode=state.slotLogMode.get(slot.slot_id)||'structured';const raw=card.querySelector('.logs'),transcript=card.querySelector('.transcript');raw.textContent=(slot.logs||[]).map(x=>typeof x==='string'?x:`[${x.stream||'stdout'}] ${x.line||''}`).join('\n');transcript.innerHTML=structuredHtml(slot.logs||[]);raw.classList.toggle('hidden',mode!=='raw');transcript.classList.toggle('hidden',mode==='raw');card.querySelector('.log-toggle').textContent=mode==='raw'?'对话气泡':'原始终端'}
+  function createCard(slot){const frag=$('#slotTemplate').content.cloneNode(true);const card=frag.querySelector('.slot-card');updateCard(card,slot);card.onclick=e=>{if(e.target.closest('button,select,input,form,details'))return;selectSlot(slot.slot_id)};card.querySelector('.slot-backend').onchange=e=>setSlotBackend(slot.slot_id,e.target.value);card.querySelector('.log-toggle').onclick=e=>{e.stopPropagation();setLogMode(slot.slot_id,(state.slotLogMode.get(slot.slot_id)||'structured')==='raw'?'structured':'raw')};card.querySelector('.kill-btn').onclick=e=>{e.stopPropagation();killTask(slot.slot_id)};card.querySelector('.task-form').onsubmit=e=>{e.preventDefault();e.stopPropagation();const fd=new FormData(e.currentTarget);runTask(slot.slot_id,fd.get('command'),fd.get('subdir'))};return card}
+  function renderAgentList(){const list=$('#agentList');const slots=[...state.slots.values()];$('#slotCount').textContent=slots.length;if(!slots.length){list.innerHTML='<div class="needs-empty">等待 Worker 接入</div>';return}const groups=new Map();slots.sort((a,b)=>String(a.host_name||a.hostname||'').localeCompare(String(b.host_name||b.hostname||''))).forEach(s=>{const host=s.host_name||s.hostname||'未知主机';if(!groups.has(host))groups.set(host,[]);groups.get(host).push(s)});list.innerHTML=[...groups.entries()].map(([host,rows])=>`<div class="agent-group"><div class="agent-group-title"><span>${esc(host)}</span><span>${rows.length}</span></div>${rows.map(s=>{const backend=s.agent_backend||(s.agent_mode==='cli'&&s.agent_cli?`cli:${s.agent_cli}`:s.agent_mode||'');return `<button type="button" class="agent-row ${state.selectedSlotId===s.slot_id?'selected':''}" data-slot-id="${esc(s.slot_id)}"><span class="dot dot-${esc(s.status||'offline')}"></span><span class="row-main"><span class="row-name">${esc(s.slot_id)}</span><span class="row-sub">${esc(phaseLabel(stageFor(s)))} · ${esc(s.workspace||'未设置工作区')}</span></span><span class="row-meta"><span class="row-stage">${esc(s.status||'offline')}</span><span class="backend-badge">${esc(backendLabel(backend))}</span></span></button>`}).join('')}</div>`).join('');$$('.agent-row',list).forEach(row=>row.onclick=()=>selectSlot(row.dataset.slotId))}
+  function renderWorkspace(){renderAgentList();const slot=state.slots.get(state.selectedSlotId);const name=$('#selectedSlotName'),meta=$('#selectedSlotMeta'),backendSelect=$('#workspaceBackendSelect'),kill=$('#focusKill');$('#focusView').hidden=state.viewMode!=='focus';$('#gridView').hidden=state.viewMode!=='grid';if(!slot){name.textContent='选择一个 Agent 槽位';meta.innerHTML='<span>从左侧 Inbox 选择电脑</span>';backendSelect.innerHTML=backendOptions();backendSelect.value='';backendSelect.disabled=true;kill.disabled=true;$('#composerTarget').textContent='未选择槽位';if(state.viewMode==='focus')$('#focusSlot').innerHTML='<div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div>';else $('#slotGrid').innerHTML='<div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div>';updateViewButtons();updateFocusToggles();return}name.textContent=slot.slot_id;meta.innerHTML=`<span>${esc(slot.host_name||slot.hostname||'未知主机')}</span><span>·</span><span>${esc(slot.role||'general')}</span><span>·</span><span class="meta-path" title="${esc(slot.workspace||'')}">${esc(slot.workspace||'未设置工作区')}</span>`;const backend=slot.agent_backend||(slot.agent_mode==='cli'&&slot.agent_cli?`cli:${slot.agent_cli}`:(slot.agent_mode||''));backendSelect.innerHTML=backendOptions();backendSelect.value=backend;backendSelect.disabled=false;kill.disabled=slot.status!=='busy';$('#composerTarget').textContent=`当前电脑 · ${slot.slot_id}`;$('#composerTarget').title=slot.workspace||'';if(state.viewMode==='focus'){$('#focusSlot').replaceChildren(createCard(slot));}else{$('#slotGrid').replaceChildren(...[...state.slots.values()].map(createCard));if(!state.slots.size)$('#slotGrid').innerHTML='<div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div>'}updateViewButtons();updateFocusToggles()}
+  function renderSlots(list=[]){state.slots=new Map(list.map(s=>[s.slot_id,{...s,logs:Array.isArray(s.logs)?s.logs:[]} ]));if(state.selectedSlotId&&!state.slots.has(state.selectedSlotId))state.selectedSlotId=null;if(!state.selectedSlotId&&list.length)state.selectedSlotId=list[0].slot_id;renderWorkspace();updateTargetSlots()}
+  function updateTargetSlots(){const select=$('#targetSlotSelect');if(!select)return;const prev=select.value;const coders=[...state.slots.values()].filter(x=>['coder','general'].includes(String(x.role||'').toLowerCase()));select.innerHTML='<option value="">全部空闲 Coder</option>'+coders.map(x=>`<option value="${esc(x.slot_id)}">${esc(x.slot_id)} · ${esc(x.host_name||x.hostname||'')}</option>`).join('');if(coders.some(x=>x.slot_id===prev))select.value=prev}
+  function selectSlot(id){if(!state.slots.has(id))return;state.selectedSlotId=id;renderWorkspace();$('#workspace').scrollIntoView({block:'nearest'})}
+  function setLogMode(id,mode){state.slotLogMode.set(id,mode);if(id===state.selectedSlotId)state.focusLogMode=mode;renderWorkspace()}
+  function updateViewButtons(){$('#focusViewBtn').classList.toggle('active',state.viewMode==='focus');$('#gridViewBtn').classList.toggle('active',state.viewMode==='grid')}
+  function updateFocusToggles(){const structured=state.focusLogMode!=='raw';$('#focusTranscriptToggle').classList.toggle('active',structured);$('#focusRawToggle').classList.toggle('active',!structured)}
+  function setViewMode(mode){state.viewMode=mode;localStorage.setItem('agentWorkbenchView',mode);renderWorkspace()}
+  async function setSlotBackend(slotId,value){try{const d=await api(`/api/slots/${encodeURIComponent(slotId)}/backend`,{method:'POST',body:JSON.stringify(value?{agent_backend:value}:{agent_mode:'',agent_cli:''})});const old=state.slots.get(slotId)||{};state.slots.set(slotId,{...old,...(d.slot||{})});renderWorkspace()}catch(e){alert(`切换后端失败：${e.message}`);renderWorkspace()}}
+  async function runTask(slotId,command,subdir=''){if(!slotId){alert('请先选择一个在线槽位');return}try{await api(`/api/slots/${encodeURIComponent(slotId)}/command`,{method:'POST',body:JSON.stringify({subdir:subdir||'',command:command||''})});$('#commandComposer input[name=command]').value=''}catch(e){alert(`下发失败：${e.message}`)}}
+  async function killTask(slotId){const slot=state.slots.get(slotId);if(!slot)return;if(!confirm(`确认终止 ${slotId} 当前任务？`))return;try{await api(`/api/slots/${encodeURIComponent(slotId)}/kill`,{method:'POST'})}catch(e){alert(`终止失败：${e.message}`)}}
+  function renderPipelines(){const list=$('#pipelineBody');const rows=[...state.pipelines.values()].sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0));if(!rows.length){list.innerHTML='<div class="needs-empty">还没有协同流水线</div>';return}list.innerHTML=rows.slice(0,30).map(p=>{const id=String(p.pipeline_id||p.id||'');const title=p.requirement||p.description||'未命名需求';const subs=p.subtasks||p.tasks||[];return `<button type="button" class="pipeline-row" data-pipeline-id="${esc(id)}"><div class="pipeline-top"><span class="pipeline-title">${esc(title)}</span><span class="pipeline-status">${esc(p.status||'unknown')}</span></div><div class="pipeline-detail">${esc(id.slice(0,8))} · ${subs.length} 个子任务 · ${esc(fmtTime(p.created_at))}</div></button>`}).join('');$$('.pipeline-row',list).forEach(row=>row.onclick=()=>openPipeline(state.pipelines.get(row.dataset.pipelineId)))}
+  function renderPipeline(p){if(!p)return;const id=p.pipeline_id||p.id;if(!id)return;state.pipelines.set(id,p);renderPipelines()}
+  function fmtTime(value){if(value==null)return '—';const d=typeof value==='number'?new Date(value*1000):new Date(value);return Number.isNaN(d.getTime())?String(value):d.toLocaleString()}
+  function pipelineTranscript(p){const entries=[];(p.logs||[]).forEach(x=>entries.push({phase:x.phase||x.stream||'运行',stream:x.stream||'stdout',line:x.line||''}));(p.reviews||[]).forEach(x=>entries.push({phase:'reviewer',stream:x.decision||'review',line:`${x.decision||''} · ${x.feedback||''}`}));(p.subtasks||[]).forEach(x=>{entries.push({phase:x.status||'subtask',stream:'subtask',line:`${x.title||x.subtask_id} · ${x.status||''}`});if(x.test_output)entries.push({phase:'test',stream:'test',line:x.test_output});if(x.diff)entries.push({phase:'files',stream:'git diff',line:x.diff.slice(0,12000)});});return structuredHtml(entries)}
+  async function openPipeline(p){if(!p)return;const id=p.pipeline_id||p.id;$('#modalTitle').textContent=`流水线 · ${id}`;$('#modalTranscript').innerHTML='<div class="needs-empty">读取中…</div>';$('#modalBody').textContent='';$('#modalTranscript').classList.remove('hidden');$('#modalBody').classList.add('hidden');$('#modalTranscriptToggle').classList.add('active');$('#modalRawToggle').classList.remove('active');$('#pipelineModal').classList.add('open');try{const full=await api(`/api/pipelines/${encodeURIComponent(id)}`);state.pipelines.set(id,full);$('#modalTranscript').innerHTML=pipelineTranscript(full);$('#modalBody').textContent=JSON.stringify(full,null,2)}catch(e){$('#modalTranscript').innerHTML=pipelineTranscript(p);$('#modalBody').textContent=JSON.stringify(p,null,2)}}
+  function poolUpdate(data){renderKeys(data.providers||data.keys||data.pool||[]);if(data.providers)renderProviders(data.providers);if(data.approvals)renderApprovals(data.approvals)}
+  async function reloadPool(){try{poolUpdate(await api('/api/pool'))}catch(e){if($('#providerModal').open)note('#providerListStatus','加载失败：'+(e.message||'请检查连接和 HUB_TOKEN'),'error')}}
+  function connect(){if(state.ws)state.ws.close();state.ws=null;poolUpdate({providers:[]});if(!state.token){setConn('未连接');return}const proto=location.protocol==='https:'?'wss':'ws';const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);state.ws=socket;setConn('连接中');socket.onopen=()=>{if(state.ws===socket){setConn('已连接',true);refresh()}};socket.onclose=()=>{if(state.ws===socket)setConn('未连接')};socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};socket.onmessage=e=>{if(state.ws!==socket)return;let m;try{m=JSON.parse(e.data)}catch{return}const type=m.type||m.event;if(type==='snapshot'){renderSlots(m.slots||[]);poolUpdate(m);(m.pipelines||[]).forEach(renderPipeline);renderApprovals(m.approvals||[])}else if(type==='slot_update'||type==='slot_state'||type==='worker_status'){const incoming=m.slot||m;const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:Array.isArray(incoming.logs)?incoming.logs:(old.logs||[])});renderWorkspace()}else if(type==='log'){const id=m.slot_id;const old=state.slots.get(id)||{slot_id:id,status:'offline',logs:[]};old.logs=old.logs||[];old.logs.push(m);old.logs=old.logs.slice(-300);state.slots.set(id,old);if(!state.selectedSlotId)state.selectedSlotId=id;renderWorkspace()}else if(type==='task_done'){const incoming=m.slot||{};if(incoming.slot_id){const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:old.logs||[]})}renderWorkspace()}else if(type==='pipeline_update'||type==='pipeline_state')renderPipeline(m.pipeline||m);else if(type==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval()}else if(type==='approval_resolved'){const rid=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==rid&&x.status==='pending'))}else if(type==='providers_updated'||type==='keys'||type==='key_pool')poolUpdate(m)}}
+  async function refresh(){if(!state.token){setConn('未连接');return}try{const d=await api('/api/state');renderSlots(d.slots||[]);poolUpdate(d);(d.pipelines||[]).forEach(renderPipeline)}catch(e){setConn('接口错误')}}
+  $('#connectionForm').onsubmit=e=>{e.preventDefault();state.token=$('#tokenInput').value.trim();if(state.token)localStorage.setItem('agentWorkbenchToken',state.token);else localStorage.removeItem('agentWorkbenchToken');connect()};
+  $('#focusViewBtn').onclick=()=>setViewMode('focus');$('#gridViewBtn').onclick=()=>setViewMode('grid');$('#refreshBtn').onclick=refresh;$('#needsYouAnchor').onclick=()=>$('#approvalInbox').scrollIntoView({behavior:'smooth',block:'start'});
+  $('#workspaceBackendSelect').onchange=e=>{if(state.selectedSlotId)setSlotBackend(state.selectedSlotId,e.target.value)};$('#focusKill').onclick=()=>{if(state.selectedSlotId)killTask(state.selectedSlotId)};
+  $('#focusTranscriptToggle').onclick=()=>{state.focusLogMode='structured';if(state.selectedSlotId)state.slotLogMode.set(state.selectedSlotId,'structured');renderWorkspace()};$('#focusRawToggle').onclick=()=>{state.focusLogMode='raw';if(state.selectedSlotId)state.slotLogMode.set(state.selectedSlotId,'raw');renderWorkspace()};
+  $('#commandTab').onclick=()=>{$('#commandTab').classList.add('active');$('#pipelineTab').classList.remove('active');$('#commandPanel').hidden=false;$('#pipelinePanel').hidden=true};$('#pipelineTab').onclick=()=>{$('#pipelineTab').classList.add('active');$('#commandTab').classList.remove('active');$('#pipelinePanel').hidden=false;$('#commandPanel').hidden=true};
+  $('#commandComposer').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.currentTarget);runTask(state.selectedSlotId,fd.get('command'),fd.get('subdir'))};
+  $('#pipelineForm').onsubmit=async e=>{e.preventDefault();const requirement=$('#description').value.trim();if(!state.token){setConn('请先连接');$('#tokenInput').focus();return}if(!requirement||!$('#repoPath').value.trim()){note('#pipelineState','请填写需求与仓库路径','error');return}const choice=$('#agentBackendSelect').value;let agent_mode='',agent_cli='';if(choice==='api')agent_mode='api';else if(choice.startsWith('cli:')){agent_mode='cli';agent_cli=choice.slice(4)}const target=$('#targetSlotSelect').value;const payload={requirement,description:requirement,repo_path:$('#repoPath').value.trim(),test_command:$('#testCommand').value.trim(),max_rounds:$('#maxRounds').valueAsNumber,model:$('#modelSelect').value,agent_mode,agent_cli,target_slots:target?[target]:[],require_approval:$('#requireApproval').checked};$('#submitPipeline').disabled=true;try{const p=await api('/api/pipelines',{method:'POST',body:JSON.stringify(payload)});renderPipeline(p);note('#pipelineState','已创建 · '+String(p.pipeline_id||p.id||'').slice(0,8),'ok');$('#description').value=''}catch(err){note('#pipelineState','创建失败 · '+err.message,'error')}finally{$('#submitPipeline').disabled=false}};
+  $('#closeModal').onclick=()=>$('#pipelineModal').classList.remove('open');$('#pipelineModal').onclick=e=>{if(e.target.id==='pipelineModal')$('#pipelineModal').classList.remove('open')};$('#modalTranscriptToggle').onclick=()=>{$('#modalTranscript').classList.remove('hidden');$('#modalBody').classList.add('hidden');$('#modalTranscriptToggle').classList.add('active');$('#modalRawToggle').classList.remove('active')};$('#modalRawToggle').onclick=()=>{$('#modalBody').classList.remove('hidden');$('#modalTranscript').classList.add('hidden');$('#modalRawToggle').classList.add('active');$('#modalTranscriptToggle').classList.remove('active')};
+  const modal=$('#providerModal'),form=$('#providerForm'),keyInput=$('#providerKey'),baseInput=$('#providerBase'),modelInput=$('#providerModel');let draft={},version=0;const cleanUrl=url=>String(url||'').trim().replace(/\/+$/,'');
+  function modelChoices(models){draft.models=modelsOf({models});const choices=$('#discoveredModels');choices.hidden=!draft.models.length;choices.replaceChildren(new Option('从 '+draft.models.length+' 个模型中选择…',''),...draft.models.map(m=>new Option(m,m)))}
+  $('#discoveredModels').onchange=e=>{if(e.target.value)modelInput.value=e.target.value;e.target.value=''};
+  function keyRule(){const changed=draft.id&&cleanUrl(baseInput.value)!==draft.base;keyInput.required=!draft.id||!!changed;keyInput.placeholder=keyInput.required?'请输入 API Key':'留空保持原 Key';$('#keyHint').textContent=changed?'地址已变更，请重新输入对应的 API Key。':draft.id?'已保存 '+(draft.mask||'密钥')+'，留空保持不变。':'提交给主控后，浏览器不会保存 API Key。'}
+  function editProvider(p={}){version++;form.reset();$('#providerFields').disabled=false;$('#probeProvider').disabled=$('#saveProvider').disabled=false;draft={id:p.id,base:cleanUrl(p.base_url||''),mask:p.masked_key,models:[]};$('#providerHeading').textContent=p.id?'编辑供应商':'新增供应商';$('#providerName').value=p.name||'';baseInput.value=draft.base;keyInput.value='';$('#providerScope').value=p.role_scope||'all';$('#providerPriority').value=p.priority??100;modelInput.value=p.default_model||'';modelChoices(p.models);keyRule();note('#providerProbeResult')}
+  function changeCredentials(e){version++;if(e.target===baseInput&&draft.id)keyInput.value='';modelInput.value='';modelChoices([]);$('#probeProvider').disabled=$('#saveProvider').disabled=false;note('#providerProbeResult');keyRule()}
+  keyInput.oninput=baseInput.oninput=changeCredentials;
+  function validCredentials(){keyRule();if(!baseInput.reportValidity())return false;let addr;try{addr=new URL(baseInput.value)}catch{note('#providerProbeResult','Base URL 格式无效','error');return false}if(!['https:','http:'].includes(addr.protocol)||addr.username||addr.password||addr.search||addr.hash){note('#providerProbeResult','请填写不含账号、查询或片段的 HTTP(S) 地址','error');return false}if(keyInput.value.trim()&&!/^[!-~]+$/.test(keyInput.value.trim())){note('#providerProbeResult','API Key 应使用可见 ASCII 字符且不含空格','error');keyInput.focus();return false}if(keyInput.required&&!keyInput.value.trim()){note('#providerProbeResult','请填写对应的 API Key','error');keyInput.focus();return false}return true}
+  function probeReport(d){if(!d.ok)return '测活失败 · '+(d.error||d.status_code||'请检查地址与密钥');return '可用 · '+d.latency_ms+' ms · '+modelsOf(d).length+' 个模型'+(d.recommended_model===''?' · 未识别到对话模型':'')}
+  $('#probeProvider').onclick=async()=>{if(!validCredentials())return;const ticket=++version;const body=keyInput.value.trim()?{base_url:cleanUrl(baseInput.value),api_key:keyInput.value.trim()}:{provider_id:draft.id};$('#probeProvider').disabled=$('#saveProvider').disabled=true;note('#providerProbeResult','正在测活并获取模型…');try{const d=await api('/api/providers/probe',{method:'POST',body:JSON.stringify(body)});if(ticket!==version)return;note('#providerProbeResult',probeReport(d)+(d.ok&&body.api_key?' · 保存后生效':''),d.ok?'ok':'error');if(d.ok){modelChoices(d.models);if(!draft.models.includes(modelInput.value.trim()))modelInput.value=d.recommended_model??draft.models[0]??'';if(body.provider_id)reloadPool()}}catch(e){if(ticket===version)note('#providerProbeResult','测活失败：'+e.message,'error')}finally{if(ticket===version)$('#probeProvider').disabled=$('#saveProvider').disabled=false}};
+  form.onsubmit=async e=>{e.preventDefault();if(!validCredentials()||$('#saveProvider').disabled)return;const {id,models}=draft,ticket=++version;const body={name:$('#providerName').value.trim(),base_url:cleanUrl(baseInput.value),role_scope:$('#providerScope').value,priority:$('#providerPriority').valueAsNumber,default_model:modelInput.value.trim(),models};if(!body.name){$('#providerName').focus();return}if(keyInput.value.trim())body.api_key=keyInput.value.trim();$('#providerFields').disabled=true;note('#providerProbeResult','正在保存…');try{const d=await api(id?'/api/providers/'+encodeURIComponent(id):'/api/providers',{method:id?'PUT':'POST',body:JSON.stringify(body)});if(ticket!==version)return;editProvider(d.provider);note('#providerProbeResult','已保存，供应商配置已生效','ok');reloadPool()}catch(e){if(ticket===version){$('#providerFields').disabled=false;note('#providerProbeResult','保存失败：'+e.message,'error')}}};
+  function focusProvider(p){editProvider(p);$('#providerName').focus();form.scrollIntoView({block:'nearest'})}
+  $('#providerList').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const data=b.dataset,id=data.providerEdit||data.providerProbe||data.providerToggle||data.providerDelete,p=state.providers.find(row=>row.id===id);if(!p)return;note('#providerListStatus');if(data.providerEdit)return focusProvider(p);if(data.providerDelete&&!confirm(`确定删除供应商「${p.name}」？`))return;const url='/api/providers/'+encodeURIComponent(id);b.disabled=true;try{if(data.providerProbe){note('#providerListStatus','正在测试已保存的供应商…');const d=await api('/api/providers/probe',{method:'POST',body:JSON.stringify({provider_id:id})});note('#providerListStatus',p.name+' · '+probeReport(d),d.ok?'ok':'error');if(d.ok&&draft.id===id&&!keyInput.value&&cleanUrl(baseInput.value)===draft.base){modelChoices(d.models);if(!modelInput.value)modelInput.value=d.provider?.default_model??d.recommended_model??draft.models[0]??''}}else if(data.providerToggle){await api(url+'/toggle',{method:'POST',body:JSON.stringify({enabled:!enabled(p)})})}else{await api(url,{method:'DELETE'});if(draft.id===id)editProvider()}reloadPool()}catch(e){note('#providerListStatus','操作失败：'+e.message,'error')}finally{b.disabled=false}};
+  $('#providerManage').onclick=()=>{if(!state.token){$('#tokenInput').focus();setConn('请先连接');return}editProvider();note('#providerListStatus');modal.showModal();reloadPool()};$('#newProvider').onclick=()=>focusProvider();$('#closeProviderModal').onclick=()=>modal.close();modal.onclose=()=>editProvider();
+  setInterval(()=>{if(state.token)reloadPool()},5000);if(state.token)connect();else{renderWorkspace();renderApprovals([])}
 })();
 </script>
-</body></html>
+</body>
+</html>
