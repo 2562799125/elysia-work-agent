@@ -52,12 +52,14 @@ class MCPTests(unittest.TestCase):
         self.assertIn("serverInfo", self.bridge.dispatch("initialize", {}))
         tools = self.bridge.dispatch("tools/list", {})["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "list_slots", "run_slot_command", "start_pipeline", "get_pipeline_status", "resolve_approval", "sync_worker",
+            "list_slots", "run_slot_command", "start_pipeline", "get_pipeline_status", "submit_plan", "submit_review", "resolve_approval", "sync_worker",
         })
         self.assertEqual(self.bridge.call_tool("list_slots", {})["slots"][0]["slot_id"], "mac-1")
         self.bridge.call_tool("run_slot_command", {"slot_id": "mac/1", "command": "pytest", "subdir": "src"})
         self.bridge.call_tool("start_pipeline", {"requirement": "add tests", "repo_path": ".", "agent_backend": "cli:codex"})
         self.bridge.call_tool("get_pipeline_status", {"pipeline_id": "p/1"})
+        self.bridge.call_tool("submit_plan", {"pipeline_id": "p/1", "subtasks": [{"title": "x"}]})
+        self.bridge.call_tool("submit_review", {"pipeline_id": "p/1", "subtask_id": "s/1", "decision": "PASS"})
         self.bridge.call_tool("resolve_approval", {"subtask_id": "s/1", "decision": "approve", "feedback": "ok"})
         paths = [call[1] for call in self.client.calls]
         self.assertIn("/api/slots/mac%2F1/command", paths)

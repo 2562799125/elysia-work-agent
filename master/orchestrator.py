@@ -74,6 +74,8 @@ class Orchestrator:
         agent_cli: str = "",
         target_slots: list[str] | None = None,
         require_approval: bool = False,
+        planner_mode: str = "",
+        reviewer_mode: str = "",
     ) -> dict[str, Any]:
         requirement = str(requirement or "").strip()
         if not requirement:
@@ -97,6 +99,8 @@ class Orchestrator:
             "agent_mode": raw_mode,
             "agent_cli": raw_cli,
             "agent_backend": selected_backend,
+            "planner_mode": str(planner_mode or ("external" if str(agent_mode).lower() == "external" else "") ).lower(),
+            "reviewer_mode": str(reviewer_mode or "").lower(),
             "target_slots": [str(x).strip() for x in (target_slots or []) if str(x).strip()],
             "require_approval": bool(require_approval),
             "status": "planning",
@@ -114,7 +118,12 @@ class Orchestrator:
                 approval_required=pipeline["require_approval"],
             )
             await self._emit_pipeline(pipeline)
-            await self._assign_planner(pipeline)
+            if pipeline["planner_mode"] == "external":
+                pipeline["status"] = "waiting_planner"
+                pipeline["error"] = "waiting for external planner"
+                await self._save_emit(pipeline)
+            else:
+                await self._assign_planner(pipeline)
         return self.public_pipeline(pipeline)
 
     async def _assign_planner(self, pipeline: dict[str, Any]) -> bool:
@@ -137,6 +146,7 @@ class Orchestrator:
             "agent_backend": pipeline.get("agent_backend", ""),
         }
         self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "planner", "slot_id": slots[0]["slot_id"]}
+        pipeline["planner_slot"] = slots[0]["slot_id"]
         if not await self.dispatch_agent(slots[0], task_id, "planner", payload):
             self.assignments.pop(task_id, None)
             pipeline["status"] = "waiting_planner"
@@ -216,7 +226,7 @@ class Orchestrator:
                 "approval_reason": "",
             }
             pipeline["subtasks"].append(subtask)
-            self.db.create_subtask(subtask["pipeline_id"], subtask["title"], subtask["files"], subtask["acceptance"], "coder", subtask["subtask_id"])
+            self.db.create_subtask(subtask["pipeline_id"], subtask["title"], subtask["files"], subtask["acceptance"], "coder", subtask["subtask_id"], subtask["description"])
         gated = False
         for subtask in pipeline["subtasks"]:
             text = " ".join(str(subtask.get(key, "")) for key in ("title", "description", "acceptance", "files"))
@@ -251,6 +261,72 @@ class Orchestrator:
         pipeline["status"] = "reviewing"
         await self._save_emit(pipeline)
         await self._schedule_pipeline(pipeline)
+
+    async def submit_plan(self, pipeline_id: str, subtasks: list[dict[str, Any]], planner_slot: str = "mac-antigravity") -> dict[str, Any]:
+        async with self.lock:
+            pipeline = self.pipelines.get(pipeline_id) or self.db.get_pipeline(pipeline_id)
+            if not pipeline:
+                raise ValueError("pipeline not found")
+            if pipeline_id not in self.pipelines:
+                pipeline["subtasks"] = []
+                pipeline.setdefault("max_rounds", 3)
+                pipeline.setdefault("require_approval", False)
+                self.pipelines[pipeline_id] = pipeline
+            if pipeline.get("status") not in {"waiting_planner", "planning"}:
+                raise ValueError("pipeline is not waiting for a plan")
+            if not isinstance(subtasks, list) or not subtasks:
+                raise ValueError("subtasks must be a non-empty list")
+            pipeline["subtasks"] = []
+            for index, item in enumerate(subtasks):
+                if not isinstance(item, dict):
+                    item = {"title": str(item)}
+                subtask_id = str(item.get("subtask_id") or f"{pipeline_id}-sub-{index + 1}")
+                subtask = {"subtask_id": subtask_id, "pipeline_id": pipeline_id,
+                           "title": str(item.get("title") or f"Subtask {index + 1}"),
+                           "description": str(item.get("description") or ""),
+                           "files": item.get("files") or [], "acceptance": str(item.get("acceptance") or ""),
+                           "status": "pending", "attempt": 0, "coder_slot_id": None, "active_task_id": None,
+                           "diff": "", "test_output": "", "review_feedback": "", "approval_status": "", "approval_reason": ""}
+                pipeline["subtasks"].append(subtask)
+                self.db.create_subtask(pipeline_id, subtask["title"], subtask["files"], subtask["acceptance"], "coder", subtask_id, subtask["description"])
+            pipeline["planner_slot"] = planner_slot
+            pipeline["status"] = "coding"
+            pipeline["error"] = None
+            await self._save_emit(pipeline)
+            await self._schedule_pipeline(pipeline)
+            return self.public_pipeline(pipeline)
+
+    async def submit_review(self, pipeline_id: str, subtask_id: str, decision: str, feedback: str = "", reviewer_slot: str = "mac-antigravity") -> dict[str, Any]:
+        async with self.lock:
+            pipeline = self.pipelines.get(pipeline_id) or self.db.get_pipeline(pipeline_id)
+            if not pipeline:
+                raise ValueError("pipeline not found")
+            if pipeline_id not in self.pipelines:
+                pipeline["subtasks"] = self.db.list_subtasks(pipeline_id)
+                self.pipelines[pipeline_id] = pipeline
+            subtask = self._subtask(pipeline, subtask_id)
+            if not subtask:
+                raise ValueError("subtask not found")
+            decision = str(decision or "").upper()
+            if decision not in {"PASS", "REJECT"}:
+                raise ValueError("decision must be PASS or REJECT")
+            feedback = str(feedback or "")
+            round_no = int(subtask.get("attempt") or 0)
+            self.db.add_review(pipeline_id, subtask_id, round_no, decision, feedback, {"reviewer_slot": reviewer_slot})
+            subtask["active_task_id"] = None
+            subtask["reviewer_slot"] = reviewer_slot
+            pipeline["reviewer_slot"] = reviewer_slot
+            subtask["review_feedback"] = feedback
+            if decision == "PASS":
+                subtask["status"] = "done"
+            else:
+                subtask["attempt"] = round_no + 1
+                subtask["status"] = "rework" if subtask["attempt"] < int(pipeline.get("max_rounds") or 3) else "failed"
+            self.db.update_subtask(subtask_id, status=subtask["status"], round=subtask.get("attempt", 0), test_output=subtask.get("test_output", ""))
+            pipeline["status"] = "waiting_review" if decision == "PASS" and any(x.get("status") == "reviewing" for x in pipeline.get("subtasks", []) if x is not subtask) else "coding"
+            await self._save_emit(pipeline)
+            await self._schedule_pipeline(pipeline)
+            return self.public_pipeline(pipeline)
 
     async def _reviewer_done(self, pipeline: dict[str, Any], assignment: dict[str, Any], status: str, exit_code: int | None, result: Any) -> None:
         subtask = self._subtask(pipeline, assignment.get("subtask_id"))
@@ -408,6 +484,10 @@ class Orchestrator:
         for subtask in pipeline.get("subtasks", []):
             if subtask.get("status") != "reviewing" or subtask.get("active_task_id"):
                 continue
+            if pipeline.get("reviewer_mode") == "external":
+                pipeline["status"] = "waiting_review"
+                await self._save_emit(pipeline)
+                continue
             slots = [slot for slot in self.find_slots("reviewer", True) if self._slot_supports_backend(slot, pipeline.get("agent_backend", ""))]
             used = {x.get("slot_id") for x in self.assignments.values() if x.get("pipeline_id") == pipeline["pipeline_id"]}
             slots = [slot for slot in slots if slot.get("slot_id") not in used]
@@ -429,6 +509,7 @@ class Orchestrator:
                 "agent_backend": pipeline.get("agent_backend", ""),
             }
             self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "reviewer", "subtask_id": subtask["subtask_id"], "slot_id": slot["slot_id"]}
+            pipeline["reviewer_slot"] = slot["slot_id"]
             if await self.dispatch_agent(slot, task_id, "reviewer", payload):
                 subtask["status"] = "reviewing_active"
                 subtask["active_task_id"] = task_id
@@ -460,7 +541,7 @@ class Orchestrator:
 
     async def _save_emit(self, pipeline: dict[str, Any]) -> None:
         pipeline["updated_at"] = time.time()
-        self.db.update_pipeline(pipeline["pipeline_id"], status=pipeline.get("status", ""), error=pipeline.get("error"), plan_json={"subtasks": pipeline.get("subtasks", [])})
+        self.db.update_pipeline(pipeline["pipeline_id"], status=pipeline.get("status", ""), error=pipeline.get("error"), planner_slot=pipeline.get("planner_slot"), reviewer_slot=pipeline.get("reviewer_slot"), planner_mode=pipeline.get("planner_mode", ""), reviewer_mode=pipeline.get("reviewer_mode", ""), plan_json={"subtasks": pipeline.get("subtasks", [])})
         await self._emit_pipeline(pipeline)
 
     async def _emit_pipeline(self, pipeline: dict[str, Any]) -> None:

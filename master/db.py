@@ -49,7 +49,8 @@ class Database:
                 );
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY, created_at REAL NOT NULL, event TEXT NOT NULL,
-                    device_id TEXT, slot_id TEXT, task_id TEXT, risk TEXT, detail TEXT
+                    device_id TEXT, slot_id TEXT, task_id TEXT, risk TEXT, detail TEXT,
+                    operator TEXT NOT NULL DEFAULT 'operator'
                 );
                 CREATE INDEX IF NOT EXISTS audit_device ON audit_logs(device_id, id);
                 CREATE INDEX IF NOT EXISTS audit_slot ON audit_logs(slot_id, id);
@@ -59,13 +60,13 @@ class Database:
                     repo_path TEXT NOT NULL, test_command TEXT NOT NULL DEFAULT '',
                     model TEXT NOT NULL DEFAULT '', max_rounds INTEGER NOT NULL DEFAULT 3,
                     status TEXT NOT NULL DEFAULT 'queued',
-                    planner_slot TEXT, plan_json TEXT, error TEXT, approval_required INTEGER NOT NULL DEFAULT 0,
+                    planner_slot TEXT, reviewer_slot TEXT, planner_mode TEXT NOT NULL DEFAULT '', reviewer_mode TEXT NOT NULL DEFAULT '', plan_json TEXT, error TEXT, approval_required INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL, updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_pipelines_created ON pipelines(created_at DESC);
                 CREATE TABLE IF NOT EXISTS subtasks (
                     subtask_id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES pipelines(pipeline_id) ON DELETE CASCADE,
-                    title TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '[]', acceptance TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', files_json TEXT NOT NULL DEFAULT '[]', acceptance TEXT NOT NULL DEFAULT '',
                     role TEXT NOT NULL DEFAULT 'coder', status TEXT NOT NULL DEFAULT 'queued', round INTEGER NOT NULL DEFAULT 0,
                     assigned_slot TEXT, workdir TEXT, command TEXT, test_output TEXT,
                     created_at REAL NOT NULL, updated_at REAL NOT NULL
@@ -110,6 +111,15 @@ class Database:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN model TEXT NOT NULL DEFAULT ''")
             if "approval_required" not in pipeline_columns:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 0")
+            for column, definition in (("planner_slot", "TEXT"), ("reviewer_slot", "TEXT"), ("planner_mode", "TEXT NOT NULL DEFAULT ''"), ("reviewer_mode", "TEXT NOT NULL DEFAULT ''")):
+                if column not in pipeline_columns:
+                    conn.execute(f"ALTER TABLE pipelines ADD COLUMN {column} {definition}")
+            audit_columns = {row[1] for row in conn.execute("PRAGMA table_info(audit_logs)").fetchall()}
+            if "operator" not in audit_columns:
+                conn.execute("ALTER TABLE audit_logs ADD COLUMN operator TEXT NOT NULL DEFAULT 'operator'")
+            subtask_columns = {row[1] for row in conn.execute("PRAGMA table_info(subtasks)").fetchall()}
+            if "description" not in subtask_columns:
+                conn.execute("ALTER TABLE subtasks ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             task_columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             if "result" not in task_columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN result TEXT")
@@ -173,10 +183,10 @@ class Database:
                 token_hash=CASE WHEN ?='revoked' THEN NULL ELSE COALESCE(?,token_hash) END
                 WHERE device_id=?""", (status, time.time(), status, token_hash, device_id))
 
-    def audit(self, event, device_id=None, slot_id=None, task_id=None, risk=None, detail=None):
+    def audit(self, event, device_id=None, slot_id=None, task_id=None, risk=None, detail=None, operator='operator'):
         with self._lock, self._connect() as conn:
-            conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail)
-                            VALUES(?,?,?,?,?,?,?)""", (time.time(), event, device_id, slot_id, task_id, risk, detail))
+            conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail,operator)
+                            VALUES(?,?,?,?,?,?,?,?)""", (time.time(), event, device_id, slot_id, task_id, risk, detail, operator or 'operator'))
 
     def list_audit(self, device_id=None, slot_id=None, task_id=None, limit=100):
         filters = {"device_id": device_id, "slot_id": slot_id, "task_id": task_id}
@@ -333,15 +343,15 @@ class Database:
     def update_pipeline(self, pipeline_id, **fields):
         if isinstance(pipeline_id, dict):
             data = pipeline_id; pipeline_id = data.get("pipeline_id"); fields = {**data, **fields}; fields.pop("pipeline_id", None)
-        allowed={"requirement","repo_path","test_command","model","max_rounds","status","planner_slot","plan_json","error","approval_required"}; vals={k:(_json(v) if k=="plan_json" and not isinstance(v,str) else (1 if k=="approval_required" and v else 0 if k=="approval_required" else v)) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
+        allowed={"requirement","repo_path","test_command","model","max_rounds","status","planner_slot","reviewer_slot","planner_mode","reviewer_mode","plan_json","error","approval_required"}; vals={k:(_json(v) if k=="plan_json" and not isinstance(v,str) else (1 if k=="approval_required" and v else 0 if k=="approval_required" else v)) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
         with self._lock, self._connect() as conn: conn.execute(f"UPDATE pipelines SET {', '.join(k+'=?' for k in vals)} WHERE pipeline_id=?", [*vals.values(),pipeline_id])
         return self.get_pipeline(pipeline_id,False)
 
-    def create_subtask(self,pipeline_id,title=None,files=None,acceptance="",role="coder",subtask_id=None):
+    def create_subtask(self,pipeline_id,title=None,files=None,acceptance="",role="coder",subtask_id=None,description=""):
         if isinstance(pipeline_id, dict):
-            data = pipeline_id; subtask_id=data.get("subtask_id") or subtask_id; title=data.get("title",""); files=data.get("files",files); acceptance=data.get("acceptance",acceptance); role=data.get("role",role); pipeline_id=data.get("pipeline_id")
+            data = pipeline_id; subtask_id=data.get("subtask_id") or subtask_id; title=data.get("title",""); description=data.get("description",description); files=data.get("files",files); acceptance=data.get("acceptance",acceptance); role=data.get("role",role); pipeline_id=data.get("pipeline_id")
         sid=subtask_id or uuid.uuid4().hex; now=time.time()
-        with self._lock, self._connect() as conn: conn.execute("INSERT INTO subtasks VALUES (?,?,?,?,? ,?,'queued',0,NULL,NULL,NULL,NULL,?,?)",(sid,pipeline_id,title,_json(list(files or [])),acceptance,role,now,now))
+        with self._lock, self._connect() as conn: conn.execute("INSERT INTO subtasks (subtask_id,pipeline_id,title,description,files_json,acceptance,role,status,round,assigned_slot,workdir,command,test_output,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,?,?)",(sid,pipeline_id,title,description,_json(list(files or [])),acceptance,role,now,now))
         return sid
 
     def get_subtask(self,sid):
@@ -351,7 +361,7 @@ class Database:
     def update_subtask(self,sid,**fields):
         if isinstance(sid,dict):
             data=sid; sid=data.get("subtask_id"); fields={**data,**fields}; fields.pop("subtask_id",None); fields.pop("pipeline_id",None)
-        allowed={"title","files_json","acceptance","role","status","round","assigned_slot","workdir","command","test_output"}; vals={k:(_json(v) if k=="files_json" and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
+        allowed={"title","description","files_json","acceptance","role","status","round","assigned_slot","workdir","command","test_output"}; vals={k:(_json(v) if k=="files_json" and not isinstance(v,str) else v) for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
         with self._lock, self._connect() as conn: conn.execute(f"UPDATE subtasks SET {', '.join(k+'=?' for k in vals)} WHERE subtask_id=?",[*vals.values(),sid])
         return self.get_subtask(sid)
     def append_log(self,pipeline_id=None,subtask_id=None,slot_id=None,stream="stdout",line=""):

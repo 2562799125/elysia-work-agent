@@ -238,7 +238,7 @@ class HubState:
             raise HTTPException(409, "slot is not online and idle")
         return slot
 
-    async def dispatch_command(self, slot_id: str, command: str, subdir: str = ""):
+    async def dispatch_command(self, slot_id: str, command: str, subdir: str = "", operator: str = "operator"):
         command = str(command or "").strip()
         if not command:
             raise HTTPException(400, "command is required")
@@ -255,21 +255,21 @@ class HubState:
                     "subtask": {"title": command, "files": []},
                     "reason": f"高风险命令 · 设备 {device_id} · 槽位 {slot_id} · 目录 {subdir or '.'}",
                 }
-                self.db.audit("approval_requested", device_id, slot_id, task_id, risk, command)
+                self.db.audit("approval_requested", device_id, slot_id, task_id, risk, command, operator)
                 self.command_approvals[task_id] = approval
             else:
-                result = await self._send_command(slot, task_id, command, subdir, risk)
+                result = await self._send_command(slot, task_id, command, subdir, risk, operator)
         if risk == "high_risk":
             await self.broadcast({"type": "approval_required", "approval": approval})
             return JSONResponse({**approval, "status": "pending_approval"}, status_code=202)
         await self.slot_update(slot)
         return result
 
-    async def _send_command(self, slot, task_id, command, subdir, risk):
+    async def _send_command(self, slot, task_id, command, subdir, risk, operator="operator"):
         # Caller holds the slot lock through the send.
         slot_id = slot["slot_id"]
         self.db.create_task(slot_id, command, subdir, task_id, status="running")
-        self.db.audit("command_dispatch", slot["device_id"], slot_id, task_id, risk, command)
+        self.db.audit("command_dispatch", slot["device_id"], slot_id, task_id, risk, command, operator)
         slot.update({"status": "busy", "current_task_id": task_id, "current_stage": "command",
                      "current_command": command, "started_at": time.time()})
         try:
@@ -665,7 +665,7 @@ async def api_pipeline(pipeline_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/pipelines", dependencies=[Depends(require_token)])
-async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
+async def create_pipeline(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     try:
         requested_backend = str(payload.get("agent_backend", "") or "").strip()
         agent_mode = str(payload.get("agent_mode", "") or "").strip()
@@ -680,7 +680,7 @@ async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
         if (requested_candidate and requested_candidate.lower() not in {"api", "internal", "cli"}
                 and requested_candidate.lower() not in allowed_backends):
             raise HTTPException(400, "invalid agent backend")
-        return await state.orchestrator.start_pipeline(
+        result = await state.orchestrator.start_pipeline(
             payload.get("requirement") or payload.get("description", ""),
             payload.get("repo_path", ""),
             payload.get("test_command", "pytest"),
@@ -690,7 +690,31 @@ async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
             agent_cli,
             payload.get("target_slots") or [],
             bool(payload.get("require_approval", False)),
+            str(payload.get("planner_mode", "")),
+            str(payload.get("reviewer_mode", "")),
         )
+        state.db.audit("pipeline_created", task_id=result.get("pipeline_id"), detail=json.dumps(payload, ensure_ascii=False), operator=request.headers.get("X-Operator", "operator"))
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/pipelines/{pipeline_id}/plan", dependencies=[Depends(require_token)])
+async def submit_pipeline_plan(pipeline_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    try:
+        result = await state.orchestrator.submit_plan(pipeline_id, payload.get("subtasks") or [], str(payload.get("planner_slot") or "mac-antigravity"))
+        state.db.audit("pipeline_plan_submitted", task_id=pipeline_id, detail=json.dumps(payload, ensure_ascii=False), operator=request.headers.get("X-Operator", "operator"))
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/pipelines/{pipeline_id}/subtasks/{subtask_id}/review", dependencies=[Depends(require_token)])
+async def submit_pipeline_review(pipeline_id: str, subtask_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    try:
+        result = await state.orchestrator.submit_review(pipeline_id, subtask_id, payload.get("decision", ""), payload.get("feedback", ""), str(payload.get("reviewer_slot") or "mac-antigravity"))
+        state.db.audit("pipeline_review_submitted", task_id=subtask_id, detail=json.dumps(payload, ensure_ascii=False), operator=request.headers.get("X-Operator", "operator"))
+        return result
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -805,13 +829,13 @@ async def api_tasks(limit: int = Query(100, ge=1, le=1000)) -> dict[str, Any]:
 
 
 @app.post("/api/tasks", dependencies=[Depends(require_token)])
-async def create_manual_task(payload: dict[str, Any]) -> dict[str, Any]:
-    return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")))
+async def create_manual_task(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")), request.headers.get("X-Operator", "operator"))
 
 
 @app.post("/api/slots/{slot_id}/command", dependencies=[Depends(require_token)])
-async def slot_command(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""))
+async def slot_command(slot_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""), request.headers.get("X-Operator", "operator"))
 
 
 @app.post("/api/slots/{slot_id}/sync", dependencies=[Depends(require_token)])
@@ -844,6 +868,8 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if requested.lower() == "cli" and cli:
         requested = f"cli:{cli}"
     allowed = set(backend_catalog(slot))
+    if str(slot.get("role", "")).lower() in {"planner", "reviewer"}:
+        allowed.add("external_mcp")
     backend = requested.lower() if requested.lower() in allowed else canonical_backend(requested, cli)
     aliases = {"api", "internal", "cli"}
     if requested and requested.lower() not in aliases and requested.lower() not in allowed:
