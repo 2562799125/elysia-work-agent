@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
+SENSITIVE_PERMISSIONS = frozenset({"system.service", "registry.write", "network.any", "credentials.read"})
 DEFAULT_PATH = Path(__file__).resolve().parent / "data" / "master.db"
 
 
@@ -46,6 +47,14 @@ class Database:
                         CHECK(status IN ('active','pending','disabled','revoked')),
                     token_hash TEXT UNIQUE, capabilities_json TEXT, plugin_versions_json TEXT,
                     last_seen REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS plugins (
+                    plugin_id TEXT NOT NULL, slot_id TEXT NOT NULL, device_id TEXT NOT NULL,
+                    name TEXT NOT NULL, version TEXT NOT NULL, permissions_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending_approval','enabled','disabled','rolled_back')),
+                    manifest_json TEXT NOT NULL, previous_version TEXT, previous_manifest_json TEXT,
+                    installed_by TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                    PRIMARY KEY(slot_id, plugin_id)
                 );
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY, created_at REAL NOT NULL, event TEXT NOT NULL,
@@ -182,6 +191,84 @@ class Database:
             conn.execute("""UPDATE devices SET status=?, updated_at=?,
                 token_hash=CASE WHEN ?='revoked' THEN NULL ELSE COALESCE(?,token_hash) END
                 WHERE device_id=?""", (status, time.time(), status, token_hash, device_id))
+
+    @staticmethod
+    def _plugin(row):
+        if row is None:
+            return None
+        item = dict(row)
+        for key in ("permissions", "manifest", "previous_manifest"):
+            raw = item.pop(key + "_json")
+            item[key] = json.loads(raw) if raw else None
+        item["sensitive_permissions"] = sorted(SENSITIVE_PERMISSIONS.intersection(item["permissions"]))
+        return item
+
+    def get_plugin(self, slot_id, plugin_id):
+        with self._lock, self._connect() as conn:
+            return self._plugin(conn.execute("SELECT * FROM plugins WHERE slot_id=? AND plugin_id=?",
+                                             (slot_id, plugin_id)).fetchone())
+
+    def list_plugins(self, slot_id, operator=None):
+        with self._lock, self._connect() as conn:
+            if operator:
+                conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,operator)
+                    SELECT ?, 'plugin_list', device_id, slot_id, ? FROM devices WHERE slot_id=?""",
+                    (time.time(), operator, slot_id))
+            return [self._plugin(row) for row in conn.execute(
+                "SELECT * FROM plugins WHERE slot_id=? ORDER BY plugin_id", (slot_id,))]
+
+    def _record_plugin(self, conn, row, event, operator):
+        # Commit the change and its audit trail together. Keep manifest extras out of logs.
+        plugin = self._plugin(row)
+        if plugin:
+            detail = {k: plugin[k] for k in ("plugin_id", "version", "permissions", "status")}
+            conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,risk,detail,operator)
+                         VALUES(?,?,?,?,?,?,?)""", (time.time(), event, plugin["device_id"], plugin["slot_id"],
+                         "high_risk" if plugin["sensitive_permissions"] else "normal", _json(detail), operator))
+        return plugin
+
+    def upsert_plugin(self, slot_id, device_id, manifest, installed_by="operator", auto_enable=False):
+        now = time.time()
+        safe = SENSITIVE_PERMISSIONS.isdisjoint(manifest["permissions"])
+        status = "enabled" if auto_enable and safe else "pending_approval"
+        with self._lock, self._connect() as conn:
+            row = conn.execute("""
+                INSERT INTO plugins(slot_id,plugin_id,device_id,name,version,permissions_json,status,
+                                    manifest_json,installed_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(slot_id,plugin_id) DO UPDATE SET
+                    previous_version=CASE WHEN version<>excluded.version THEN version ELSE previous_version END,
+                    previous_manifest_json=CASE WHEN version<>excluded.version THEN manifest_json ELSE previous_manifest_json END,
+                    name=excluded.name,version=excluded.version,permissions_json=excluded.permissions_json,
+                    status=excluded.status,manifest_json=excluded.manifest_json,
+                    installed_by=excluded.installed_by,updated_at=excluded.updated_at
+                RETURNING *""", (slot_id, manifest["id"], device_id, manifest["name"], manifest["version"],
+                _json(manifest["permissions"]), status, _json(manifest), installed_by, now, now)).fetchone()
+            return self._record_plugin(conn, row, "plugin_install", installed_by)
+
+    def update_plugin_status(self, slot_id, plugin_id, status, operator="operator"):
+        event = {"enabled": "plugin_enable", "disabled": "plugin_disable"}[status]
+        with self._lock, self._connect() as conn:
+            row = conn.execute("""UPDATE plugins SET status=?,updated_at=?
+                WHERE slot_id=? AND plugin_id=? RETURNING *""",
+                (status, time.time(), slot_id, plugin_id)).fetchone()
+            return self._record_plugin(conn, row, event, operator)
+
+    def rollback_plugin(self, slot_id, plugin_id, operator="operator"):
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = self._plugin(conn.execute("SELECT * FROM plugins WHERE slot_id=? AND plugin_id=?",
+                                                (slot_id, plugin_id)).fetchone())
+            if not current:
+                return None
+            previous = current["previous_manifest"]
+            if not previous:
+                raise ValueError("no previous version")
+            row = conn.execute("""UPDATE plugins SET version=previous_version, manifest_json=previous_manifest_json,
+                name=?,permissions_json=?,previous_version=NULL,previous_manifest_json=NULL,
+                status='rolled_back',updated_at=? WHERE slot_id=? AND plugin_id=? RETURNING *""",
+                (previous["name"], _json(previous["permissions"]), time.time(), slot_id, plugin_id)).fetchone()
+            return self._record_plugin(conn, row, "plugin_rollback", operator)
 
     def audit(self, event, device_id=None, slot_id=None, task_id=None, risk=None, detail=None, operator='operator'):
         with self._lock, self._connect() as conn:

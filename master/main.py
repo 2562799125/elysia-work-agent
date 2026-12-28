@@ -16,11 +16,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import unquote
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+from worker.plugin_loader import PLUGIN_ID_RE
 
 try:
     from .db import Database
@@ -815,6 +818,88 @@ async def restart_worker(device_id: str):
         state.db.audit("restart_worker", device_id, slot_id)
         await slot["ws"].send_json({"type": "restart_worker"})
     return {"device_id": device_id, "slot_id": slot_id, "status": "restart_requested"}
+
+
+def plugin_device(slot_id: str, active=False):
+    devices = state.db.list_devices(slot_id=slot_id)
+    if not devices:
+        raise HTTPException(404, "slot not found")
+    if active and devices[0]["status"] != "active":
+        raise HTTPException(409, "device is not active")
+    return devices[0]
+
+
+def plugin_operator(request: Request):
+    value = request.headers.get("X-Operator", "")
+    if request.headers.get("X-Operator-Encoding") == "percent":
+        value = unquote(value)
+    return value.strip() or "operator"
+
+
+@app.get("/api/slots/{slot_id}/plugins", dependencies=[Depends(require_token)])
+async def list_plugins(slot_id: str, request: Request):
+    plugin_device(slot_id)
+    return {"plugins": state.db.list_plugins(slot_id, plugin_operator(request))}
+
+
+@app.post("/api/slots/{slot_id}/plugins/install", dependencies=[Depends(require_token)])
+async def install_plugin(slot_id: str, request: Request, payload: dict):
+    manifest = payload.get("manifest", payload)
+    auto_enable = payload.get("auto_enable", False)
+    if not isinstance(manifest, dict) or not isinstance(auto_enable, bool):
+        raise HTTPException(400, "invalid manifest or auto_enable")
+    manifest = manifest.copy()
+    manifest.pop("auto_enable", None)
+    for key in ("id", "name", "version"):
+        value = manifest.get(key)
+        if not isinstance(value, str) or not value.strip() or len(value) > 200:
+            raise HTTPException(400, f"invalid {key}")
+        manifest[key] = value.strip()
+    if not PLUGIN_ID_RE.fullmatch(manifest["id"]):
+        raise HTTPException(400, "invalid plugin id")
+    permissions = manifest.get("permissions")
+    if not isinstance(permissions, list) or any(
+        not isinstance(p, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,119}", p) for p in permissions
+    ):
+        raise HTTPException(400, "invalid permissions")
+    async with state.lock:
+        device = plugin_device(slot_id, active=True)
+        return {"plugin": state.db.upsert_plugin(slot_id, device["device_id"], manifest,
+                                                 plugin_operator(request), auto_enable)}
+
+
+@app.post("/api/slots/{slot_id}/plugins/{plugin_id}/enable", dependencies=[Depends(require_token)])
+async def enable_plugin(slot_id: str, plugin_id: str, request: Request):
+    async with state.lock:
+        plugin_device(slot_id, active=True)
+        current = state.db.get_plugin(slot_id, plugin_id)
+        if not current:
+            raise HTTPException(404, "plugin not found")
+        expected = request.headers.get("If-Match")
+        if expected and expected != f'"{current["updated_at"]}"':
+            raise HTTPException(412, "插件已更新，请刷新后重新审核权限")
+        return {"plugin": state.db.update_plugin_status(slot_id, plugin_id, "enabled", plugin_operator(request))}
+
+
+@app.post("/api/slots/{slot_id}/plugins/{plugin_id}/disable", dependencies=[Depends(require_token)])
+async def disable_plugin(slot_id: str, plugin_id: str, request: Request):
+    async with state.lock:
+        plugin = state.db.update_plugin_status(slot_id, plugin_id, "disabled", plugin_operator(request))
+        if not plugin:
+            raise HTTPException(404, "plugin not found")
+        return {"plugin": plugin}
+
+
+@app.post("/api/slots/{slot_id}/plugins/{plugin_id}/rollback", dependencies=[Depends(require_token)])
+async def rollback_plugin(slot_id: str, plugin_id: str, request: Request):
+    async with state.lock:
+        try:
+            plugin = state.db.rollback_plugin(slot_id, plugin_id, plugin_operator(request))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not plugin:
+            raise HTTPException(404, "plugin not found")
+        return {"plugin": plugin}
 
 
 @app.get("/api/audit", dependencies=[Depends(require_token)])

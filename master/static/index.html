@@ -83,6 +83,26 @@
     #deviceTokenDialog{width:min(480px,94vw)}
     #deviceTokenValue{user-select:all;background:var(--bg);border-radius:9px;padding:14px;color:var(--accent)}
     #commandState:empty{display:none}#commandState{margin-top:8px}
+    .agent-group{display:grid;gap:4px;min-width:0;padding:6px 0}
+    .agent-group+.agent-group{border-top:1px solid var(--line);padding-top:14px}
+    .agent-group-title{color:var(--soft);font-size:11px;letter-spacing:.04em}
+    .agent-group-title span:last-child{padding:2px 7px;border-radius:10px;background:#243045;color:#aacfff}
+    .focus-slot:has(.role-workbench){overflow:auto}
+    .role-workbench{margin:auto;max-width:960px;padding:clamp(14px,3vw,32px);overflow-wrap:anywhere;color:var(--soft);line-height:1.65}
+    .role-workbench h2{margin:0;color:var(--text);font-size:20px}
+    .role-workbench p{margin:4px 0 16px;color:var(--muted)}
+    .role-workbench .note{background:linear-gradient(110deg,#1c3045,#19222e);border-left:3px solid var(--accent);border-radius:8px;padding:12px 15px;margin-bottom:18px;font-size:12px;color:#bdd6ee}
+    .role-workbench code{background:#111922;color:#90dcff;border-radius:4px;padding:2px 5px}
+    .role-workbench .pipeline-row{margin:10px 0;background:var(--panel-2);border-color:var(--line);padding:16px}
+    .role-workbench b{color:var(--text);margin-right:10px}
+    .role-workbench summary{cursor:pointer;color:var(--accent);padding-top:8px}
+    .role-workbench pre,.role-workbench details div{white-space:pre-wrap;max-height:35vh;overflow:auto;background:#10151c;padding:12px;border-radius:8px}
+    #pluginsPanel .admin-tools{margin-bottom:12px}
+    #pluginSlot{flex:1;min-width:130px}
+    #pluginOperator{width:160px}
+    .permissions{display:flex;gap:6px;flex-wrap:wrap}
+    .permission,.admin-badge[data-state=enabled]{color:var(--green);background:#102e25;padding:4px 8px;border-radius:6px}
+    .permission.sensitive,.admin-badge[data-state=pending_approval]{color:var(--amber);background:#382b18}
   </style>
 </head>
 <body>
@@ -203,12 +223,19 @@
       <div class="admin-tools">
         <div class="view-switch" role="tablist" aria-label="管理面板">
           <button id="devicesTab" class="view-button active" role="tab" aria-controls="devicesPanel" aria-selected="true">设备管理</button>
+          <button id="pluginsTab" class="view-button" role="tab" aria-controls="pluginsPanel" aria-selected="false" tabindex="-1">插件管理</button>
           <button id="auditTab" class="view-button" role="tab" aria-controls="auditPanel" aria-selected="false" tabindex="-1">审计日志</button>
         </div>
         <button id="refreshAdmin" class="top-button">刷新</button>
       </div>
       <div id="adminStatus" class="composer-status" role="status"></div>
       <section id="devicesPanel" class="admin-scroll" role="tabpanel" aria-labelledby="devicesTab"></section>
+      <section id="pluginsPanel" role="tabpanel" aria-labelledby="pluginsTab" hidden>
+        <div class="admin-tools">槽位<select class="control" id="pluginSlot" aria-label="插件槽位"></select>
+          <label>操作员 <input class="control" id="pluginOperator" placeholder="operator" maxlength="80"></label>
+        </div>
+        <div class="admin-scroll" id="pluginRows"></div>
+      </section>
       <section id="auditPanel" role="tabpanel" aria-labelledby="auditTab" hidden>
         <form id="auditFilters" autocomplete="off">
           <input class="control" name="device_id" aria-label="设备 ID" placeholder="设备 ID">
@@ -295,7 +322,7 @@
   }
 
   const admin=$('#deviceModal'), tokenDialog=$('#deviceTokenDialog'), filters=$('#auditFilters');
-  const adminTabs=[$('#devicesTab'),$('#auditTab')];
+  const adminTabs=[$('#devicesTab'),$('#pluginsTab'),$('#auditTab')];
   const actions={approve:'批准',disable:'禁用',revoke:'吊销','restart-worker':'重启 Worker',token:'签发独立 Token'};
   let adminRequest=0;
   function adminValue(value){
@@ -318,8 +345,63 @@
     const cells=[fmtTime(row.created_at),row.event,row.device_id,row.slot_id,row.task_id,row.actor??row.operator];
     return `<tr>${cells.map(v=>`<td>${adminValue(v)}</td>`).join('')}<td>${badge(row.risk)}</td><td>${adminValue(row.detail)}</td></tr>`;
   }
+  const pluginSlot=$('#pluginSlot'), pluginRows=$('#pluginRows');
+  const pluginPath=slot=>'/api/slots/'+encodeURIComponent(slot)+'/plugins';
+  const pluginStates={enabled:'已启用',disabled:'已禁用',pending_approval:'待审批',rolled_back:'已回滚 · 待启用'};
+  function pluginCard(p){
+    const permissions=p.permissions.map(key=>{
+      const sensitive=p.sensitive_permissions.includes(key);
+      return `<span class="permission ${sensitive?'sensitive':''}">${sensitive?'✗ 敏感权限':'✓ 已申请'} · ${esc(key)}</span>`;
+    }).join('');
+    return `<article class="device-card" data-plugin="${esc(p.plugin_id)}" data-revision="${p.updated_at}">
+      <div class="device-name"><strong>${esc(p.name)}</strong>${esc(p.plugin_id)} · v${esc(p.version)}
+        <span class="admin-badge" data-state="${p.status}">${pluginStates[p.status]}</span></div>
+      <dl><div><dt>安装人</dt><dd>${adminValue(p.installed_by)}</dd></div>
+      <div><dt>权限清单</dt><dd class="permissions">${permissions||'未申请权限'}</dd></div></dl>
+      <div class="device-actions">
+        <button class="action" data-action="enable" ${p.status==='enabled'?'disabled':''}>${p.status==='pending_approval'?'批准并启用':'启用'}</button>
+        <button class="action" data-action="disable" ${p.status==='disabled'?'disabled':''}>禁用</button>
+        <button class="action" data-action="rollback" ${p.previous_version?'':'disabled'}>回滚${p.previous_version?'至 v'+esc(p.previous_version):''}</button>
+      </div></article>`;
+  }
+  async function loadPlugins(ticket,message){
+    pluginRows.replaceChildren();
+    note('#adminStatus',message+'读取中…');
+    try{
+      const {devices}=await api('/api/devices');
+      if(ticket!==adminRequest)return;
+      const selected=pluginSlot.value||state.selectedSlotId;
+      pluginSlot.replaceChildren(...devices.map(d=>new Option(d.slot_id+' · '+d.device_id,d.slot_id)));
+      if(devices.some(d=>d.slot_id===selected))pluginSlot.value=selected;
+      if(!pluginSlot.value)return note('#adminStatus','暂无已登记槽位');
+      const {plugins}=await api(pluginPath(pluginSlot.value));
+      if(ticket!==adminRequest)return;
+      pluginRows.innerHTML=plugins.map(pluginCard).join('');
+      note('#adminStatus',message+(plugins.length?'共 '+plugins.length+' 个插件':'此槽位暂无插件'));
+    }catch(e){if(ticket===adminRequest)note('#adminStatus',e.message,'error')}
+  }
+  pluginSlot.onchange=()=>loadAdmin();
+  pluginRows.onclick=async e=>{
+    const button=e.target.closest('button[data-action]');
+    if(!button||button.disabled)return;
+    const card=button.closest('article'), action=button.dataset.action;
+    const slot=pluginSlot.value, id=card.dataset.plugin;
+    const details=action==='enable'?$$('.permission',card).map(el=>el.textContent).join('\n'):'';
+    if(!confirm(`${slot} · ${id} 确认${button.textContent}？\n${details}`))return;
+    const ticket=++adminRequest;
+    const operator=$('#pluginOperator').value.trim()||'operator';
+    const headers={'X-Operator':encodeURIComponent(operator),'X-Operator-Encoding':'percent'};
+    if(action==='enable')headers['If-Match']='"'+card.dataset.revision+'"';
+    pluginRows.inert=true;
+    try{
+      await api(pluginPath(slot)+'/'+encodeURIComponent(id)+'/'+action,{method:'POST',headers});
+      if(ticket===adminRequest)await loadAdmin('操作成功 · ');
+    }catch(e){if(ticket===adminRequest)note('#adminStatus',e.message,'error')}
+    finally{pluginRows.inert=false}
+  };
   async function loadAdmin(message=''){
     const ticket=++adminRequest, audit=!$('#auditPanel').hidden;
+    if(!$('#pluginsPanel').hidden)return loadPlugins(ticket,message);
     const target=$(audit?'#auditRows':'#devicesPanel');
     const params=new URLSearchParams();
     if(audit)for(const [key,value] of new FormData(filters))if(value.trim())params.set(key,value.trim());
@@ -349,7 +431,7 @@
   for(const tab of adminTabs){
     tab.onclick=()=>switchAdminTab(tab);
     tab.onkeydown=e=>{
-      if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();switchAdminTab(adminTabs.find(t=>t!==tab))}
+      if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();switchAdminTab(adminTabs[(adminTabs.indexOf(tab)+(e.key==='ArrowRight'?1:-1)+adminTabs.length)%adminTabs.length])}
     };
   }
   $('#deviceManage').onclick=()=>{
@@ -358,7 +440,7 @@
     switchAdminTab($('#devicesTab'));
   };
   $('#closeDevices').onclick=()=>admin.close();
-  admin.onclose=()=>{adminRequest++;filters.reset();$('#devicesPanel').replaceChildren();$('#auditRows').replaceChildren()};
+  admin.onclose=()=>{adminRequest++;filters.reset();pluginRows.replaceChildren();pluginSlot.replaceChildren();$('#devicesPanel').replaceChildren();$('#auditRows').replaceChildren()};
   $('#refreshAdmin').onclick=()=>loadAdmin();
   filters.onsubmit=e=>{e.preventDefault();loadAdmin()};
   filters.onreset=()=>{if(admin.open)queueMicrotask(()=>loadAdmin())};
