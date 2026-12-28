@@ -56,17 +56,18 @@ def main() -> int:
     time.sleep(float(os.getenv("LOCAL_START_DELAY", "1.5")))
 
     slots = [
-        ("local-planner-1", "planner"),
-        ("local-coder-1", "coder"),
-        ("local-coder-2", "coder"),
-        ("local-reviewer-1", "reviewer"),
+        ("mac-codex", "coder", "cli:codex"),
+        ("mac-gemini", "planner", "api"),
+        ("mac-antigravity", "reviewer", "api"),
     ]
-    for slot_id, role in slots:
+    for slot_id, role, backend in slots:
+        slot_env = env.copy()
+        slot_env["AGENT_BACKEND"] = backend
         cmd = [sys.executable, str(WORKER_SCRIPT), "--master", worker_ws,
                "--slot-id", slot_id, "--role", role, "--workspace", str(workspace),
                "--host-name", socket.gethostname()]
-        print("启动 Worker:", " ".join(cmd))
-        processes.append(subprocess.Popen(cmd, cwd=str(ROOT), env=env))
+        print("启动 Worker:", " ".join(cmd), f"[backend={backend}]")
+        processes.append(subprocess.Popen(cmd, cwd=str(ROOT), env=slot_env))
 
     def stop(*_: object) -> None:
         print("正在停止本地 Master 和 Worker…")
