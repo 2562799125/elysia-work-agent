@@ -299,6 +299,63 @@ AGENT_MODE=cli
 AGENT_CLI=codex
 ```
 
+## 控制安装包与自动加载
+
+后续新增控制器建议使用 Worker 插件包。插件安装在目标 Worker 机器上，Master 不需要安装同一份包。Worker 在启动和每次重新连接 Master 时扫描插件目录，加载成功后把后端能力随注册消息上报。Master 会把能力加入面板选项，并只把选中的插件后端路由到声明过该能力的 Worker。
+
+默认目录是 `worker/plugins/`。也可以通过 `AGENT_PLUGIN_DIR` 指定一个目录，或通过 `AGENT_PLUGIN_DIRS` 使用操作系统路径分隔符配置多个目录。插件包只需要包含 `agent_plugin.json`，示例格式如下。
+
+```json
+{
+  "schema_version": 1,
+  "id": "my-control",
+  "name": "我的控制器",
+  "version": "1.0.0",
+  "backends": [
+    {
+      "id": "cli:my-control",
+      "label": "我的控制器",
+      "executable": "my-control",
+      "args": ["--prompt", "{prompt}", "--test", "{test_command}"]
+    }
+  ]
+}
+```
+
+支持的参数占位符为 `{prompt}` 和 `{test_command}`。安装目录或 ZIP 包可以使用下面的命令。安装过程采用临时目录和原子替换，只改插件目录，不覆盖核心 Worker 文件。
+
+```bash
+python -m worker.plugin_loader install /path/to/my-control.zip
+```
+
+也可以把 ZIP 直接放入插件目录。Worker 启动或重连时会先校验并原子展开 ZIP，再加载其中的 `agent_plugin.json`。
+
+一个插件的清单错误或重复后端会记录在该 Worker 的插件状态中。可执行文件缺失会让对应任务失败，并保留其他控制器、其他 Worker 和 Master 进程的运行。插件控制器以 Worker 账号启动为独立子进程，并沿用该 Worker 的工作区安全边界。
+
+默认使用声明式插件清单。需要编写 Python entry point 的扩展必须显式设置 `AGENT_ENABLE_PYTHON_PLUGINS=1`，并建议同时配置 `AGENT_PLUGIN_ALLOWLIST`。Python entry point 拥有进程内代码执行能力，适合受信任的内部包。
+
+这套机制解决了控制器的发现、能力上报、选择和路由。当前仍需要补充包签名校验、版本回滚、资源配额和安装审批，生产环境中应把这些列入上线门禁。
+
+## 与成熟 Agent 控制平台的差距
+
+当前项目更接近本地多 Worker 的控制面和研发工作台。它已经具备多角色编排、远程槽位、供应商池、人工审批、工作目录隔离、MCP Bridge 和基础运行日志。和 Dify、Coze、LangGraph Platform、n8n 以及 Microsoft/Azure AI Foundry 体系相比，主要差距集中在下面几层。
+
+| 能力层 | 当前平台 | 成熟平台通常提供的能力 | 优先级 |
+| --- | --- | --- | --- |
+| 控制器扩展 | 固定后端注册，现已增加声明式 Worker 插件包 | 插件市场、依赖管理、版本兼容、签名、灰度和回滚 | P0 |
+| 执行可靠性 | 流水线和槽位状态部分驻留内存，SQLite 保存历史 | 持久队列、断点恢复、幂等、重试策略、超时和租约 | P0 |
+| 权限治理 | 单个 `HUB_TOKEN`，审批由同一控制入口处理 | 用户、角色、项目空间、细粒度权限、审计日志和密钥托管 | P0 |
+| 执行安全 | Worker 可执行 shell 命令，路径有检查 | 容器或沙箱、网络和文件权限、CPU/内存/时间配额、策略引擎 | P0 |
+| 观测能力 | 实时日志、流水线详情和基础供应商状态 | 指标、Trace、成本、Token、失败分类、告警和历史查询 | P1 |
+| 工作流能力 | Planner → Coder → Reviewer 的固定流程 | 可视化 DAG、条件分支、循环、检查点、人工节点和工作流版本 | P1 |
+| 模型治理 | 多供应商轮询、冷却和角色范围 | 模型路由策略、预算、配额、缓存、评测和质量门禁 | P1 |
+| 数据与知识 | 主要围绕代码仓库和任务目录 | 知识库、检索、数据连接器、数据权限和索引生命周期 | P1 |
+| 发布运维 | 单 Master、单机或 Tailscale Worker、SQLite | 多副本、队列服务、滚动升级、备份恢复和健康探针 | P1 |
+| Agent 质量 | 有基础 Planner、Coder、Reviewer 结果约定 | 评测集、回归测试、提示词版本、轨迹分析和质量对比 | P1 |
+| 控制台体验 | 原生网页、槽位卡片、审批收件箱和原始日志 | 多项目导航、搜索筛选、运行重放、配置版本和运维告警 | P2 |
+
+建议的建设顺序是先做持久任务队列和重启恢复，再做身份权限与审计，随后把 shell 执行迁移到沙箱并增加资源限制。插件包签名、兼容性检查和回滚应与这几项并行推进。完成这些后，平台才适合从个人研发工作台进入团队共享或生产控制面。
+
 ## 人工审批与 Needs You
 
 在流水线表单勾选“执行前需人工确认”，Planner 生成的每个子任务会先停在 `waiting_approval`。编排器还会拦截 `git push`、`git reset --hard`、`rm -rf`、`sudo`、数据库删除、格式化、关机和重启等敏感操作。Reviewer 连续打回接近 `max_rounds` 时也会把下一次重修置顶等待确认。

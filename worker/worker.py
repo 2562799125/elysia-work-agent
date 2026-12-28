@@ -13,6 +13,8 @@ import os
 import platform
 import signal
 import socket
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -23,9 +25,15 @@ except ImportError:  # pragma: no cover
     websockets = None  # type: ignore
 
 try:
-    from .agent_runner import AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend
+    from .agent_runner import (
+        AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend,
+        installed_agent_plugins, reload_agent_plugins,
+    )
 except ImportError:
-    from agent_runner import AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend
+    from agent_runner import (
+        AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend,
+        installed_agent_plugins, reload_agent_plugins,
+    )
 
 
 class WorkerClient:
@@ -66,6 +74,14 @@ class WorkerClient:
         self._send_lock = asyncio.Lock()
 
     def registration(self) -> dict[str, Any]:
+        # Re-scan before every fresh Master session. A package installed while
+        # this Worker was offline is therefore picked up without touching any
+        # other Worker or replacing core source files.
+        reload_agent_plugins()
+        self.agent_backend = canonical_backend(
+            os.getenv("AGENT_BACKEND", os.getenv("AGENT_MODE", self.agent_runner.backend)),
+            os.getenv("AGENT_CLI", self.agent_runner.cli),
+        )
         return {
             "type": "register",
             "slot_id": self.slot_id,
@@ -80,6 +96,7 @@ class WorkerClient:
             "agent_mode": "cli" if self.agent_backend.startswith("cli:") else self.agent_backend,
             "agent_cli": self.agent_backend.split(":", 1)[1] if self.agent_backend.startswith("cli:") else "",
             "agent_backends": available_agent_backends(),
+            "agent_plugins": installed_agent_plugins(),
         }
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -241,6 +258,33 @@ class WorkerClient:
             # is a fallback for agent tasks that are in an HTTP model call.
             task.cancel()
 
+    async def _apply_sync_worker(self, message: dict[str, Any]) -> None:
+        files = message.get("files")
+        if not isinstance(files, dict) or not files:
+            await self.send({"type": "error", "error": "sync_worker files are required"})
+            return
+        allowed = {"worker.py", "agent_runner.py", "plugin_loader.py"}
+        worker_dir = Path(__file__).resolve().parent
+        updated: list[str] = []
+        for name, content in files.items():
+            if name not in allowed or not isinstance(content, str):
+                continue
+            target = worker_dir / name
+            tmp = worker_dir / f".{name}.tmp"
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(tmp, target)
+            updated.append(name)
+        await self.send_log("sync", "stdout", f"Worker synced files: {', '.join(updated) or 'none'}")
+        if updated and message.get("restart", True):
+            script_path = str(Path(__file__).resolve())
+            args = [sys.executable, script_path, *sys.argv[1:]]
+            if os.name == "nt":
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                subprocess.Popen(args, cwd=str(worker_dir), creationflags=flags, close_fds=True)
+            else:
+                subprocess.Popen(args, cwd=str(worker_dir), start_new_session=True, close_fds=True)
+            asyncio.create_task(self.stop())
+
     async def handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
         if kind == "run_task":
@@ -252,6 +296,8 @@ class WorkerClient:
             self.running[task_id] = task
         elif kind == "kill_task":
             await self.kill(str(message.get("task_id") or ""))
+        elif kind == "sync_worker":
+            await self._apply_sync_worker(message)
         elif kind == "ping":
             await self.send({"type": "pong", "slot_id": self.slot_id})
 
@@ -295,19 +341,37 @@ class WorkerClient:
                 for task_id in list(self.running):
                     await self.kill(task_id)
 
+    @staticmethod
+    def _set_windows_keep_awake(enable: bool) -> None:
+        """Allow display sleep while keeping Windows system/network awake for tasks."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            es_continuous = 0x80000000
+            es_system_required = 0x00000001
+            flags = (es_continuous | es_system_required) if enable else es_continuous
+            ctypes.windll.kernel32.SetThreadExecutionState(flags)
+        except Exception:
+            pass
+
     async def run_forever(self) -> None:
         self._stopping = False
-        while not self._stopping:
-            try:
-                await self.session()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                if self.ws is not None:
-                    self.ws = None
-                print(f"[worker {self.slot_id}] connection lost: {exc}", flush=True)
-            if not self._stopping:
-                await asyncio.sleep(self.reconnect_seconds)
+        self._set_windows_keep_awake(True)
+        try:
+            while not self._stopping:
+                try:
+                    await self.session()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if self.ws is not None:
+                        self.ws = None
+                    print(f"[worker {self.slot_id}] connection lost: {exc}", flush=True)
+                if not self._stopping:
+                    await asyncio.sleep(self.reconnect_seconds)
+        finally:
+            self._set_windows_keep_awake(False)
 
     async def stop(self) -> None:
         self._stopping = True

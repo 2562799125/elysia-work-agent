@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from master.db import Database
 import start_local
 from worker.agent_runner import AgentRunner, WorkspaceSecurityError
 
@@ -36,6 +37,17 @@ class LauncherTests(unittest.TestCase):
                 os.environ.clear()
                 start_local.load_env()
                 self.assertEqual(os.environ["HUB_TOKEN"], "secondary")
+
+
+class TaskPersistenceTests(unittest.TestCase):
+    def test_task_result_survives_database_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tasks.db"
+            db = Database(path)
+            task_id = db.create_task("slot-1", "agent:coder", task_id="task-1", status="running")
+            db.update_task(task_id, status="succeeded", exit_code=0, result='{"diff":"+line"}')
+            reloaded = Database(path)
+            self.assertEqual(reloaded.get_task(task_id)["result"], '{"diff":"+line"}')
 
 
 class AgentFileTests(unittest.IsolatedAsyncioTestCase):

@@ -66,6 +66,46 @@ register_agent_adapter(AgentAdapter("cli:aider", "Aider CLI", "aider",
                                     lambda prompt, test: ["aider", "--yes", "--message", prompt]))
 
 
+_PLUGIN_RECORDS: list[dict[str, Any]] = []
+
+
+def reload_agent_plugins() -> list[dict[str, Any]]:
+    """Discover installed controls without making plugin errors fatal.
+
+    Plugins are loaded into this Worker process only. The actual control still
+    runs as a child process through ``AgentRunner._run_process``. Calling this
+    function again is safe for already-loaded backends and lets a reconnect
+    pick up a package installed while the Worker was offline.
+    """
+    global _PLUGIN_RECORDS
+    try:
+        try:
+            from .plugin_loader import load_installed_plugins
+        except ImportError:  # pragma: no cover - direct worker.py execution
+            from plugin_loader import load_installed_plugins
+        already_loaded = {
+            backend
+            for record in _PLUGIN_RECORDS
+            if record.get("status") == "loaded"
+            for backend in record.get("backends", [])
+        }
+        # Keep built-in ids protected while allowing a previously loaded
+        # package to refresh its own declaration after an install/update.
+        existing_ids = set(AGENT_ADAPTERS) - already_loaded
+        _PLUGIN_RECORDS = [record.public() for record in load_installed_plugins(existing_ids=existing_ids)]
+    except Exception as exc:  # pragma: no cover - defensive startup boundary
+        _PLUGIN_RECORDS = [{"id": "loader", "status": "error", "error": str(exc), "backends": []}]
+    return list(_PLUGIN_RECORDS)
+
+
+def installed_agent_plugins() -> list[dict[str, Any]]:
+    """Return non-secret plugin diagnostics for Worker registration/UI."""
+    return [{key: value for key, value in item.items() if key != "source"} for item in _PLUGIN_RECORDS]
+
+
+reload_agent_plugins()
+
+
 def available_agent_backends() -> list[dict[str, str]]:
     """Return stable metadata for worker registration and the dashboard."""
     return [{"id": "api", "label": "内置 API 号卡池"},
@@ -134,9 +174,28 @@ class AgentRunner:
             return self.workspace_root
         return self.safe_path(subdir, must_exist=True)
 
+    def _ensure_git_repo(self, repo_dir: Path) -> None:
+        """Ensure every project directory has a local Git repo with an initial commit."""
+        if (repo_dir / ".git").exists():
+            return
+        try:
+            init = subprocess.run(["git", "-C", str(repo_dir), "init"], capture_output=True, text=True, timeout=15)
+            if init.returncode != 0:
+                return
+            for key, default_val in (("user.name", "Agent Workbench"), ("user.email", "agent@local.workbench")):
+                chk = subprocess.run(["git", "-C", str(repo_dir), "config", "--get", key], capture_output=True, text=True, timeout=10)
+                if chk.returncode != 0 or not chk.stdout.strip():
+                    subprocess.run(["git", "-C", str(repo_dir), "config", key, default_val], capture_output=True, text=True, timeout=10)
+            subprocess.run(["git", "-C", str(repo_dir), "add", "-A"], capture_output=True, text=True, timeout=15)
+            subprocess.run(["git", "-C", str(repo_dir), "commit", "--allow-empty", "-m", "chore: init project git repository"], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
     def isolated_cwd(self, subdir: str | os.PathLike[str], isolation_id: str) -> Path:
         """Create a per-subtask worktree or directory under WORKSPACE_ROOT."""
         source = self.safe_cwd(subdir)
+        if source != self.workspace_root:
+            self._ensure_git_repo(source)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", isolation_id)[:120] or "task"
         target = self.workspace_root / ".agent_worktrees" / safe_id
         # A symlink or a dot component must never turn the source into a worktree.

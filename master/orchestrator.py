@@ -118,7 +118,7 @@ class Orchestrator:
         return self.public_pipeline(pipeline)
 
     async def _assign_planner(self, pipeline: dict[str, Any]) -> bool:
-        slots = self.find_slots("planner", True)
+        slots = [slot for slot in self.find_slots("planner", True) if self._slot_supports_backend(slot, pipeline.get("agent_backend", ""))]
         if not slots:
             pipeline["status"] = "waiting_planner"
             pipeline["error"] = "no idle planner slot"
@@ -373,7 +373,7 @@ class Orchestrator:
                 # until the first change has passed review, avoiding concurrent
                 # edits to the same source file.
                 continue
-            slots = self.find_slots("coder", True)
+            slots = [slot for slot in self.find_slots("coder", True) if self._slot_supports_backend(slot, pipeline.get("agent_backend", ""))]
             if pipeline.get("target_slots"):
                 allowed = set(pipeline["target_slots"])
                 slots = [slot for slot in slots if slot.get("slot_id") in allowed]
@@ -408,7 +408,7 @@ class Orchestrator:
         for subtask in pipeline.get("subtasks", []):
             if subtask.get("status") != "reviewing" or subtask.get("active_task_id"):
                 continue
-            slots = self.find_slots("reviewer", True)
+            slots = [slot for slot in self.find_slots("reviewer", True) if self._slot_supports_backend(slot, pipeline.get("agent_backend", ""))]
             used = {x.get("slot_id") for x in self.assignments.values() if x.get("pipeline_id") == pipeline["pipeline_id"]}
             slots = [slot for slot in slots if slot.get("slot_id") not in used]
             if not slots:
@@ -443,6 +443,20 @@ class Orchestrator:
 
     def _subtask(self, pipeline: dict[str, Any], subtask_id: Optional[str]) -> Optional[dict[str, Any]]:
         return next((x for x in pipeline.get("subtasks", []) if x.get("subtask_id") == subtask_id), None)
+
+    @staticmethod
+    def _slot_supports_backend(slot: dict[str, Any], requested: str) -> bool:
+        """Keep a package-specific pipeline on Workers that advertise it."""
+        backend = str(requested or "").strip().lower()
+        if not backend or backend in {"api", "internal", "cli"}:
+            return True
+        advertised = {
+            str(item.get("id", "")).strip().lower()
+            for item in (slot.get("agent_backends") or [])
+            if isinstance(item, dict)
+        }
+        selected = str(slot.get("agent_backend", "")).strip().lower()
+        return backend in advertised or backend == selected
 
     async def _save_emit(self, pipeline: dict[str, Any]) -> None:
         pipeline["updated_at"] = time.time()

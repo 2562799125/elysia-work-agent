@@ -34,6 +34,35 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent
 
 
+def backend_catalog(slot: dict[str, Any] | None = None) -> dict[str, str]:
+    """Merge built-ins with capabilities declared by an individual Worker.
+
+    A remote Worker may have an installed control package that is absent from
+    the Master host. The Master only routes the stable backend id, so it can
+    still display and select that capability without importing the package.
+    """
+    rows: list[dict[str, Any]] = list(available_agent_backends())
+    if slot:
+        rows.extend(item for item in (slot.get("agent_backends") or []) if isinstance(item, dict))
+    result: dict[str, str] = {}
+    for item in rows:
+        backend_id = str(item.get("id", "")).strip().lower()
+        if backend_id:
+            result.setdefault(backend_id, str(item.get("label") or backend_id))
+    return result
+
+
+def backend_from_worker_registration(message: dict[str, Any], advertised: list[dict[str, Any]] | None = None) -> str:
+    requested = str(message.get("agent_backend") or message.get("agent_mode") or "").strip().lower()
+    cli = str(message.get("agent_cli") or "").strip().lower()
+    if requested == "cli" and cli:
+        requested = f"cli:{cli}"
+    advertised_ids = backend_catalog({"agent_backends": advertised or []})
+    if requested in advertised_ids:
+        return requested
+    return canonical_backend(requested, cli)
+
+
 def load_dotenv(path: Path) -> None:
     if not path.exists():
         return
@@ -103,6 +132,7 @@ class HubState:
             "providers": providers,
             "pipelines": self.orchestrator.list_pipelines(100),
             "approvals": self.orchestrator.list_approvals(),
+            "backends": [{"id": key, "label": label} for key, label in all_backend_catalog().items()],
         }
 
     async def broadcast(self, event: dict[str, Any]) -> None:
@@ -206,6 +236,7 @@ class HubState:
                     except Exception:
                         pass
                 slot = old or {"slot_id": slot_id, "logs": deque(maxlen=1000)}
+                agent_backends = msg.get("agent_backends") or available_agent_backends()
                 slot.update({
                     "slot_id": slot_id,
                     "host_name": msg.get("host_name", msg.get("hostname", "")),
@@ -218,10 +249,11 @@ class HubState:
                     "connected_at": iso_now(),
                     "last_seen": time.time(),
                     "ws": ws,
-                    "agent_backend": canonical_backend(msg.get("agent_backend") or msg.get("agent_mode"), msg.get("agent_cli")),
+                    "agent_backend": backend_from_worker_registration(msg, agent_backends),
                     "agent_mode": msg.get("agent_mode", ""),
                     "agent_cli": msg.get("agent_cli", ""),
-                    "agent_backends": msg.get("agent_backends") or available_agent_backends(),
+                    "agent_backends": agent_backends,
+                    "agent_plugins": msg.get("agent_plugins") or [],
                 })
                 self.slots[slot_id] = slot
             await ws.send_json({"type": "registered", "slot_id": slot_id, "server_time": iso_now()})
@@ -287,6 +319,13 @@ class HubState:
 
 
 state = HubState()
+
+
+def all_backend_catalog() -> dict[str, str]:
+    catalog = backend_catalog()
+    for slot in state.slots.values():
+        catalog.update({key: value for key, value in backend_catalog(slot).items() if key not in catalog})
+    return catalog
 
 
 def token_from_request(request: Request) -> Optional[str]:
@@ -522,7 +561,7 @@ async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
                 agent_mode, agent_cli = "cli", requested_backend.split(":", 1)[1]
             else:
                 agent_mode, agent_cli = requested_backend, ""
-        allowed_backends = {item["id"] for item in available_agent_backends()}
+        allowed_backends = set(all_backend_catalog())
         requested_candidate = f"cli:{agent_cli}" if agent_mode.lower() == "cli" and agent_cli else agent_mode
         if (requested_candidate and requested_candidate.lower() not in {"api", "internal", "cli"}
                 and requested_candidate.lower() not in allowed_backends):
@@ -557,6 +596,25 @@ async def slot_command(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""))
 
 
+@app.post("/api/slots/{slot_id}/sync", dependencies=[Depends(require_token)])
+async def slot_sync(slot_id: str) -> dict[str, Any]:
+    slot = state.slots.get(slot_id)
+    if not slot or not slot.get("ws"):
+        raise HTTPException(404, "slot is offline")
+    if slot.get("status") == "busy":
+        raise HTTPException(409, "slot is busy")
+    worker_dir = ROOT.parent / "worker"
+    files: dict[str, str] = {}
+    for name in ("worker.py", "agent_runner.py", "plugin_loader.py"):
+        path = worker_dir / name
+        if path.is_file():
+            files[name] = path.read_text(encoding="utf-8")
+    if not files:
+        raise HTTPException(500, "no worker files found on master")
+    await slot["ws"].send_text(json.dumps({"type": "sync_worker", "files": files, "restart": True}, ensure_ascii=False))
+    return {"ok": True, "slot_id": slot_id, "files": list(files.keys()), "status": "syncing"}
+
+
 @app.post("/api/slots/{slot_id}/backend", dependencies=[Depends(require_token)])
 async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     slot = state.slots.get(slot_id)
@@ -566,8 +624,8 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     cli = str(payload.get("agent_cli") or "").strip()
     if requested.lower() == "cli" and cli:
         requested = f"cli:{cli}"
-    backend = canonical_backend(requested, cli)
-    allowed = {item["id"] for item in available_agent_backends()}
+    allowed = set(backend_catalog(slot))
+    backend = requested.lower() if requested.lower() in allowed else canonical_backend(requested, cli)
     aliases = {"api", "internal", "cli"}
     if requested and requested.lower() not in aliases and requested.lower() not in allowed:
         raise HTTPException(400, "invalid agent backend")

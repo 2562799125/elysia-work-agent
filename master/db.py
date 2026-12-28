@@ -70,7 +70,7 @@ class Database:
                 CREATE TABLE IF NOT EXISTS tasks (
                     task_id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, subdir TEXT NOT NULL DEFAULT '', command TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'queued', exit_code INTEGER, created_at REAL NOT NULL,
-                    started_at REAL, finished_at REAL, duration_ms INTEGER, error TEXT
+                    started_at REAL, finished_at REAL, duration_ms INTEGER, error TEXT, result TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
                 CREATE TABLE IF NOT EXISTS providers (
@@ -95,6 +95,9 @@ class Database:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN model TEXT NOT NULL DEFAULT ''")
             if "approval_required" not in pipeline_columns:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 0")
+            task_columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "result" not in task_columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN result TEXT")
             # Version 1 imports legacy keys once. Deleting the final provider
             # from the UI must not resurrect credentials on the next restart.
             if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -300,7 +303,7 @@ class Database:
     def list_tasks(self,limit=100):
         with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?",(max(1,min(int(limit),1000)),)).fetchall()]
     def update_task(self,tid,**fields):
-        allowed={"status","exit_code","started_at","finished_at","duration_ms","error"}; vals={k:v for k,v in fields.items() if k in allowed}
+        allowed={"status","exit_code","started_at","finished_at","duration_ms","error","result"}; vals={k:v for k,v in fields.items() if k in allowed}
         if "finished_at" in vals and "duration_ms" not in vals:
             old=self.get_task(tid)
             if old and old.get("started_at"): vals["duration_ms"]=max(0,int((float(vals["finished_at"])-float(old["started_at"]))*1000))

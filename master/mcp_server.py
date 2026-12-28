@@ -25,6 +25,7 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "start_pipeline", "description": "发起 Planner/Coder/Reviewer 协同流水线", "inputSchema": {"type": "object", "required": ["requirement", "repo_path"], "properties": {"requirement": {"type": "string"}, "repo_path": {"type": "string"}, "test_command": {"type": "string"}, "target_slots": {"type": "array", "items": {"type": "string"}}, "model": {"type": "string"}, "agent_backend": {"type": "string"}, "require_approval": {"type": "boolean"}}}},
     {"name": "get_pipeline_status", "description": "查看流水线、子任务、日志和审查意见", "inputSchema": {"type": "object", "required": ["pipeline_id"], "properties": {"pipeline_id": {"type": "string"}}}},
     {"name": "resolve_approval", "description": "批准、打回重修或终止等待人工确认的子任务", "inputSchema": {"type": "object", "required": ["subtask_id", "decision"], "properties": {"subtask_id": {"type": "string"}, "decision": {"type": "string", "enum": ["approve", "rework", "terminate"]}, "feedback": {"type": "string"}}}},
+    {"name": "sync_worker", "description": "将 Mac 最新的 worker.py 和 agent_runner.py 远程推送到指定在线 Worker 并自动重启", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}}}},
 ]
 
 
@@ -80,6 +81,11 @@ class MCPBridge:
         if name == "resolve_approval":
             subtask_id = str(arguments.get("subtask_id", ""))
             return self._request("POST", f"/api/approvals/{quote(subtask_id, safe='')}", json={"decision": arguments.get("decision"), "feedback": arguments.get("feedback", "")})
+        if name == "sync_worker":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id:
+                raise ValueError("slot_id is required")
+            return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/sync")
         raise ValueError(f"unknown tool: {name}")
 
     def dispatch(self, method: str, params: dict[str, Any] | None = None) -> Any:
