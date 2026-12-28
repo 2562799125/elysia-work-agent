@@ -46,10 +46,12 @@ class WorkerClient:
         workspace: str | os.PathLike[str] | None = None,
         host_name: str | None = None,
         reconnect_seconds: float = 3.0,
+        device_id: str | None = None,
     ) -> None:
         self.master_url = master_url or os.getenv("MASTER_WS_URL", "ws://127.0.0.1:8000/ws/worker")
-        self.token = token if token is not None else os.getenv("HUB_TOKEN", "")
+        self.token = token if token is not None else os.getenv("DEVICE_TOKEN") or os.getenv("HUB_TOKEN", "")
         self.slot_id = slot_id or os.getenv("SLOT_ID", f"{socket.gethostname()}-general-1")
+        self.device_id = device_id or os.getenv("DEVICE_ID") or self.slot_id
         self.role = role or os.getenv("WORKER_ROLE", "general")
         self.workspace = Path(workspace or os.getenv("WORKSPACE_ROOT", os.getcwd())).expanduser().resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -82,8 +84,13 @@ class WorkerClient:
             os.getenv("AGENT_BACKEND", os.getenv("AGENT_MODE", self.agent_runner.backend)),
             os.getenv("AGENT_CLI", self.agent_runner.cli),
         )
+        plugins = installed_agent_plugins()
         return {
             "type": "register",
+            "device_id": self.device_id,
+            "worker_version": "1.1.0",
+            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker"],
+            "plugin_versions": {item["id"]: item.get("version", "") for item in plugins},
             "slot_id": self.slot_id,
             "host_name": self.host_name,
             # hostname is retained for older masters.
@@ -96,7 +103,7 @@ class WorkerClient:
             "agent_mode": "cli" if self.agent_backend.startswith("cli:") else self.agent_backend,
             "agent_cli": self.agent_backend.split(":", 1)[1] if self.agent_backend.startswith("cli:") else "",
             "agent_backends": available_agent_backends(),
-            "agent_plugins": installed_agent_plugins(),
+            "agent_plugins": plugins,
         }
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -276,14 +283,19 @@ class WorkerClient:
             updated.append(name)
         await self.send_log("sync", "stdout", f"Worker synced files: {', '.join(updated) or 'none'}")
         if updated and message.get("restart", True):
-            script_path = str(Path(__file__).resolve())
-            args = [sys.executable, script_path, *sys.argv[1:]]
-            if os.name == "nt":
-                flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-                subprocess.Popen(args, cwd=str(worker_dir), creationflags=flags, close_fds=True)
-            else:
-                subprocess.Popen(args, cwd=str(worker_dir), start_new_session=True, close_fds=True)
-            asyncio.create_task(self.stop())
+            self.restart()
+
+    def restart(self) -> None:
+        worker_dir = Path(__file__).resolve().parent
+        script_path = str(Path(__file__).resolve())
+        args = [sys.executable, script_path, *sys.argv[1:]]
+        if os.name == "nt":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            subprocess.Popen(args, cwd=str(worker_dir), creationflags=flags, close_fds=True)
+        else:
+            # Keep the PID monitored by start_local.py.
+            os.execv(sys.executable, args)
+        asyncio.create_task(self.stop())
 
     async def handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
@@ -298,6 +310,8 @@ class WorkerClient:
             await self.kill(str(message.get("task_id") or ""))
         elif kind == "sync_worker":
             await self._apply_sync_worker(message)
+        elif kind == "restart_worker" and not self.running:
+            self.restart()
         elif kind == "ping":
             await self.send({"type": "pong", "slot_id": self.slot_id})
 
@@ -384,7 +398,8 @@ class WorkerClient:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Agent Hub worker slot")
     parser.add_argument("--master", default=os.getenv("MASTER_WS_URL", "ws://127.0.0.1:8000/ws/worker"))
-    parser.add_argument("--token", default=os.getenv("HUB_TOKEN", ""))
+    parser.add_argument("--token", default=os.getenv("DEVICE_TOKEN") or os.getenv("HUB_TOKEN", ""))
+    parser.add_argument("--device-id", default=os.getenv("DEVICE_ID"))
     parser.add_argument("--slot-id", default=os.getenv("SLOT_ID"))
     parser.add_argument("--role", default=os.getenv("WORKER_ROLE", "general"))
     parser.add_argument("--workspace", default=os.getenv("WORKSPACE_ROOT", os.getcwd()))
@@ -394,7 +409,7 @@ def parse_args() -> argparse.Namespace:
 
 async def _main() -> None:
     args = parse_args()
-    worker = WorkerClient(args.master, args.token, args.slot_id, args.role, args.workspace, args.host_name)
+    worker = WorkerClient(args.master, args.token, args.slot_id, args.role, args.workspace, args.host_name, device_id=args.device_id)
     try:
         await worker.run_forever()
     except KeyboardInterrupt:

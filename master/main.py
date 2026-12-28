@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
+import secrets
 import json
 import math
 import os
@@ -94,6 +97,33 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Match command words across shell chains, paths and common wrappers. This is
+# a review heuristic, not a shell parser or a substitute for OS isolation.
+_HIGH_RISK = re.compile(
+    r"(?<![\w.-])(?:rm|del|erase|rmdir|rd|remove-item|reg|sc|schtasks|systemctl|"
+    r"shutdown|restart(?:-computer|-service)?|stop-computer|reboot|poweroff|halt)"
+    r"(?:\.exe)?(?=$|[\s;&|()<>/])"
+    r"|\bgit(?:\.exe)?\s+(?:-[^;&|\n]*?\s+)?push\b"
+    r"|\b(?:pip[\d.]*|npm|winget)(?:\.exe|\.cmd)?\s+(?:-[^;&|\n]*?\s+)?install\b"
+    r"|\bnpm(?:\.cmd)?\s+(?:i|ci|add)\b", re.I)
+_READ_ONLY = re.compile(
+    r"(?:ls|dir|pwd|whoami|hostname|cat|type|head|tail|echo|date|uname|"
+    r"git\s+(?:status|log|diff|show|rev-parse))(?:\s+.*)?", re.I)
+
+
+def classify_command_risk(command: str) -> str:
+    text = command.strip().replace('"', '').replace("'", "")
+    if _HIGH_RISK.search(text):
+        return "high_risk"
+    if not re.search(r"[;&|<>\r\n`$]", text) and _READ_ONLY.fullmatch(text):
+        return "read_only"
+    return "normal"
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 class HubState:
     def __init__(self) -> None:
         self.db = Database(DB_PATH)
@@ -103,6 +133,7 @@ class HubState:
         self.pool = KeyPool(db=self.db, keys=API_KEYS, base_url=API_BASE_URL, cooldown_seconds=60.0)
         self.slots: dict[str, dict[str, Any]] = {}
         self.dashboard_clients: set[WebSocket] = set()
+        self.command_approvals: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self.orchestrator = Orchestrator(self.db, self.find_slots, self.dispatch_agent_task, self.broadcast)
 
@@ -131,7 +162,7 @@ class HubState:
             "pool": providers,
             "providers": providers,
             "pipelines": self.orchestrator.list_pipelines(100),
-            "approvals": self.orchestrator.list_approvals(),
+            "approvals": self.list_approvals(),
             "backends": [{"id": key, "label": label} for key, label in all_backend_catalog().items()],
         }
 
@@ -198,25 +229,86 @@ class HubState:
         except Exception:
             pass
 
-    async def dispatch_command(self, slot_id: str, command: str, subdir: str = "") -> dict[str, Any]:
+    def list_approvals(self):
+        return self.orchestrator.list_approvals() + list(self.command_approvals.values())
+
+    def idle_slot(self, slot_id):
+        slot = self.slots.get(slot_id)
+        if not slot or slot.get("status") != "idle" or not slot.get("ws"):
+            raise HTTPException(409, "slot is not online and idle")
+        return slot
+
+    async def dispatch_command(self, slot_id: str, command: str, subdir: str = ""):
         command = str(command or "").strip()
         if not command:
             raise HTTPException(400, "command is required")
         task_id = uuid.uuid4().hex
+        risk = classify_command_risk(command)
         async with self.lock:
-            slot = self.slots.get(slot_id)
-            if not slot or slot.get("status") != "idle" or not slot.get("ws"):
-                raise HTTPException(409, "slot is not online and idle")
-            slot.update({"status": "busy", "current_task_id": task_id, "current_stage": "command", "current_command": command, "started_at": time.time()})
-            self._create_generic_task(task_id, slot_id, command)
-            try:
-                await slot["ws"].send_text(json.dumps({"type": "run_task", "task_id": task_id, "kind": "command", "subdir": subdir or "", "command": command}, ensure_ascii=False))
-            except Exception as exc:
-                slot.update({"ws": None, "status": "offline", "current_task_id": None, "current_stage": "", "current_command": ""})
-                await self.slot_update(slot)
-                raise HTTPException(502, f"worker send failed: {exc}") from exc
+            slot = self.idle_slot(slot_id)
+            device_id = slot["device_id"]
+            if risk == "high_risk":
+                approval = {
+                    "approval_id": task_id, "subtask_id": task_id, "task_id": task_id,
+                    "kind": "command", "status": "pending", "risk": risk, "created_at": time.time(),
+                    "slot_id": slot_id, "device_id": device_id, "command": command, "subdir": subdir,
+                    "subtask": {"title": command, "files": []},
+                    "reason": f"高风险命令 · 设备 {device_id} · 槽位 {slot_id} · 目录 {subdir or '.'}",
+                }
+                self.db.audit("approval_requested", device_id, slot_id, task_id, risk, command)
+                self.command_approvals[task_id] = approval
+            else:
+                result = await self._send_command(slot, task_id, command, subdir, risk)
+        if risk == "high_risk":
+            await self.broadcast({"type": "approval_required", "approval": approval})
+            return JSONResponse({**approval, "status": "pending_approval"}, status_code=202)
         await self.slot_update(slot)
+        return result
+
+    async def _send_command(self, slot, task_id, command, subdir, risk):
+        # Caller holds the slot lock through the send.
+        slot_id = slot["slot_id"]
+        self.db.create_task(slot_id, command, subdir, task_id, status="running")
+        self.db.audit("command_dispatch", slot["device_id"], slot_id, task_id, risk, command)
+        slot.update({"status": "busy", "current_task_id": task_id, "current_stage": "command",
+                     "current_command": command, "started_at": time.time()})
+        try:
+            await slot["ws"].send_json({"type": "run_task", "task_id": task_id, "kind": "command",
+                                        "subdir": subdir or "", "command": command})
+        except Exception as exc:
+            self.db.audit("command_send_failed", slot["device_id"], slot_id, task_id, risk)
+            await self.disconnect_worker(slot["ws"], slot_id)
+            raise HTTPException(502, "worker send failed") from exc
         return {"task_id": task_id, "slot_id": slot_id, "command": command, "status": "running"}
+
+    async def resolve_approval(self, sid, decision, feedback):
+        decision = decision.strip().lower()
+        async with self.lock:
+            item = self.command_approvals.get(sid)
+            if item:
+                approved = decision in {"approve", "approved", "pass"}
+                if not approved and decision not in {"reject", "rework", "terminate", "kill"}:
+                    raise HTTPException(400, "invalid approval decision")
+                if approved:
+                    slot = self.idle_slot(item["slot_id"])
+                    if slot["device_id"] != item["device_id"]:
+                        raise HTTPException(409, "device changed")
+                # Consume before the first await. Never retry an ambiguous send.
+                self.command_approvals.pop(sid)
+                status = "approved" if approved else "rejected"
+                item = {**item, "status": status, "decision": decision, "feedback": feedback,
+                        "resolved_at": time.time()}
+                self.db.audit("command_" + status, item["device_id"], item["slot_id"], sid, item["risk"], feedback)
+                if approved:
+                    await self._send_command(slot, sid, item["command"], item["subdir"], item["risk"])
+        if not item:
+            item = await self.orchestrator.resolve_approval(sid, decision, feedback)
+            self.db.audit("pipeline_approval", task_id=sid, detail=decision)
+        else:
+            await self.broadcast({"type": "approval_resolved", "approval": item})
+            if approved:
+                await self.slot_update(slot)
+        return item
 
     async def handle_worker_message(self, ws: WebSocket, msg: dict[str, Any], registered: Optional[str]) -> Optional[str]:
         kind = msg.get("type")
@@ -229,6 +321,17 @@ class HubState:
             if role not in {"planner", "coder", "reviewer", "general"}:
                 role = "general"
             async with self.lock:
+                device_id = str(msg.get("device_id") or slot_id).strip()
+                existing = self.db.list_devices(device_id=device_id)
+                owner = self.db.list_devices(slot_id=slot_id)
+                token = token_from_request(ws)
+                if (registered or not device_id or "/" in device_id or device_id in {".", ".."}
+                        or (existing and (existing[0]["status"] != "active" or existing[0]["slot_id"] != slot_id))
+                        or (owner and owner[0]["device_id"] != device_id)
+                        or (token != HUB_TOKEN and self.db.device_by_token(token_digest(token or "")) != device_id)):
+                    raise HTTPException(403, "device registration denied")
+                self.db.register_device(device_id, slot_id, msg)
+                self.db.audit("device_registered", device_id, slot_id)
                 old = self.slots.get(slot_id)
                 if old and old.get("ws") and old.get("ws") is not ws:
                     try:
@@ -239,6 +342,7 @@ class HubState:
                 agent_backends = msg.get("agent_backends") or available_agent_backends()
                 slot.update({
                     "slot_id": slot_id,
+                    "device_id": device_id,
                     "host_name": msg.get("host_name", msg.get("hostname", "")),
                     "role": role,
                     "workspace": msg.get("workspace", ""),
@@ -264,10 +368,11 @@ class HubState:
             await ws.send_json({"type": "error", "error": "register is required first"})
             return registered
         slot = self.slots.get(registered)
-        if not slot:
+        if not slot or slot.get("ws") is not ws:
             return registered
         slot["last_seen"] = time.time()
         if kind == "heartbeat":
+            self.db.touch_device(slot["device_id"])
             await ws.send_json({"type": "heartbeat_ack", "server_time": iso_now()})
             return registered
         if kind == "log":
@@ -284,6 +389,8 @@ class HubState:
             return registered
         if kind == "task_done":
             task_id = str(msg.get("task_id", ""))
+            if task_id != slot.get("current_task_id"):
+                return registered
             status = str(msg.get("status", "succeeded"))
             exit_code = msg.get("exit_code")
             result = msg.get("result")
@@ -328,7 +435,7 @@ def all_backend_catalog() -> dict[str, str]:
     return catalog
 
 
-def token_from_request(request: Request) -> Optional[str]:
+def token_from_request(request: Request | WebSocket) -> Optional[str]:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
@@ -344,6 +451,13 @@ def verify_token(token: Optional[str]) -> None:
 
 async def require_token(request: Request) -> None:
     verify_token(token_from_request(request))
+
+
+async def require_worker_token(request: Request) -> None:
+    token = token_from_request(request)
+    if HUB_TOKEN and token and state.db.device_by_token(token_digest(token)):
+        return
+    verify_token(token)
 
 
 @asynccontextmanager
@@ -581,6 +695,110 @@ async def create_pipeline(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, str(exc)) from exc
 
 
+def require_device(device_id: str):
+    rows = state.db.list_devices(device_id=device_id)
+    if not rows:
+        raise HTTPException(404, "device not found")
+    return rows[0]
+
+
+@app.get("/api/devices", dependencies=[Depends(require_token)])
+async def devices():
+    return {"devices": state.db.list_devices()}
+
+
+@app.get("/api/devices/{device_id}", dependencies=[Depends(require_token)])
+async def device_detail(device_id: str):
+    return {"device": require_device(device_id)}
+
+
+@app.post("/api/devices/{device_id}/token", dependencies=[Depends(require_token)])
+async def issue_device_token(device_id: str, payload: dict[str, str] | None = None):
+    async with state.lock:
+        slot_id = (payload or {}).get("slot_id", "").strip()
+        token = secrets.token_urlsafe(32)
+        if slot_id and not state.db.list_devices(device_id=device_id):
+            if device_id.strip() != device_id or not device_id or device_id in {".", ".."}:
+                raise HTTPException(400, "invalid device ID")
+            if state.db.list_devices(slot_id=slot_id):
+                raise HTTPException(409, "slot already bound")
+            state.db.provision_device(device_id, slot_id, token_digest(token))
+            state.db.audit("device_provisioned", device_id, slot_id)
+        else:
+            device = require_device(device_id)
+            if slot_id and device["slot_id"] != slot_id:
+                raise HTTPException(409, "slot mismatch")
+            slot_id = device["slot_id"]
+            if device["status"] != "active":
+                raise HTTPException(409, "approve device first")
+            state.db.change_device(device_id, "active", token_digest(token))
+            if device["has_token"]:
+                await close_device_session(device)
+        state.db.audit("device_token_issued", device_id, slot_id)
+    return JSONResponse({"device_id": device_id, "token": token}, headers={"Cache-Control": "no-store"})
+
+
+async def close_device_session(device):
+    slot_id = device["slot_id"]
+    slot = state.slots.get(slot_id)
+    if slot and slot.get("ws"):
+        ws = slot["ws"]
+        await state.disconnect_worker(ws, slot_id)
+        try:
+            await ws.close(code=4403, reason="device access changed")
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+
+
+async def change_device_status(device_id, status):
+    async with state.lock:
+        device = require_device(device_id)
+        state.db.change_device(device_id, status)
+        state.db.audit("device_" + status, device_id, device["slot_id"])
+        if status != "active":
+            for sid, item in list(state.command_approvals.items()):
+                if item["device_id"] == device_id:
+                    state.command_approvals.pop(sid)
+                    state.db.audit("approval_cancelled", device_id, device["slot_id"], sid, item["risk"])
+                    await state.broadcast({"type": "approval_resolved", "approval": {**item, "status": "cancelled"}})
+            await close_device_session(device)
+        return {"device": require_device(device_id)}
+
+
+@app.post("/api/devices/{device_id}/approve", dependencies=[Depends(require_token)])
+async def approve_device(device_id: str):
+    return await change_device_status(device_id, "active")
+
+
+@app.post("/api/devices/{device_id}/disable", dependencies=[Depends(require_token)])
+async def disable_device(device_id: str):
+    return await change_device_status(device_id, "disabled")
+
+
+@app.post("/api/devices/{device_id}/revoke", dependencies=[Depends(require_token)])
+async def revoke_device(device_id: str):
+    return await change_device_status(device_id, "revoked")
+
+
+@app.post("/api/devices/{device_id}/restart-worker", dependencies=[Depends(require_token)])
+async def restart_worker(device_id: str):
+    async with state.lock:
+        device = require_device(device_id)
+        if device["status"] != "active":
+            raise HTTPException(409, "device is not active")
+        slot_id = device["slot_id"]
+        slot = state.idle_slot(slot_id)
+        state.db.audit("restart_worker", device_id, slot_id)
+        await slot["ws"].send_json({"type": "restart_worker"})
+    return {"device_id": device_id, "slot_id": slot_id, "status": "restart_requested"}
+
+
+@app.get("/api/audit", dependencies=[Depends(require_token)])
+async def audit_logs(device_id: str | None = None, slot_id: str | None = None,
+                     task_id: str | None = None, limit: int = Query(100, ge=1, le=1000)):
+    return {"logs": state.db.list_audit(device_id, slot_id, task_id, limit)}
+
+
 @app.get("/api/tasks", dependencies=[Depends(require_token)])
 async def api_tasks(limit: int = Query(100, ge=1, le=1000)) -> dict[str, Any]:
     return {"tasks": state.db.list_tasks(limit=limit)}
@@ -611,6 +829,7 @@ async def slot_sync(slot_id: str) -> dict[str, Any]:
             files[name] = path.read_text(encoding="utf-8")
     if not files:
         raise HTTPException(500, "no worker files found on master")
+    state.db.audit("sync_worker", slot["device_id"], slot_id)
     await slot["ws"].send_text(json.dumps({"type": "sync_worker", "files": files, "restart": True}, ensure_ascii=False))
     return {"ok": True, "slot_id": slot_id, "files": list(files.keys()), "status": "syncing"}
 
@@ -644,6 +863,7 @@ async def slot_kill(slot_id: str, payload: Optional[dict[str, Any]] = None) -> d
     task_id = (payload or {}).get("task_id") or slot.get("current_task_id")
     if not task_id:
         raise HTTPException(409, "slot has no active task")
+    state.db.audit("kill_task", slot["device_id"], slot_id, task_id)
     await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": task_id}))
     await state.broadcast({"type": "kill_requested", "slot_id": slot_id, "task_id": task_id})
     return {"task_id": task_id, "status": "kill_requested"}
@@ -651,29 +871,28 @@ async def slot_kill(slot_id: str, payload: Optional[dict[str, Any]] = None) -> d
 
 @app.get("/api/approvals", dependencies=[Depends(require_token)])
 async def api_approvals() -> dict[str, Any]:
-    return {"approvals": state.orchestrator.list_approvals()}
+    return {"approvals": state.list_approvals()}
 
 
 @app.post("/api/approvals/{subtask_id}", dependencies=[Depends(require_token)])
 async def resolve_approval(subtask_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     try:
-        approval = await state.orchestrator.resolve_approval(
+        approval = await state.resolve_approval(
             subtask_id, str(payload.get("decision", "")), str(payload.get("feedback", "")),
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"approval": approval, "approvals": state.orchestrator.list_approvals()}
+    return {"approval": approval, "approvals": state.list_approvals()}
 
 
 @app.websocket("/ws/worker")
 async def worker_socket(ws: WebSocket):
-    token = ws.headers.get("authorization", "")
-    token = token[7:].strip() if token.lower().startswith("bearer ") else ws.query_params.get("token")
+    token = token_from_request(ws)
     if not HUB_TOKEN:
         await ws.close(code=4403, reason="HUB_TOKEN is not configured")
         return
-    if token != HUB_TOKEN:
-        await ws.close(code=4401, reason="invalid HUB_TOKEN")
+    if token != HUB_TOKEN and not (token and state.db.device_by_token(token_digest(token))):
+        await ws.close(code=4401, reason="invalid worker token")
         return
     await ws.accept()
     registered = None
@@ -682,6 +901,8 @@ async def worker_socket(ws: WebSocket):
             msg = await ws.receive_json()
             if isinstance(msg, dict):
                 registered = await state.handle_worker_message(ws, msg, registered)
+    except HTTPException:
+        await ws.close(code=4403, reason="device registration denied")
     except WebSocketDisconnect:
         pass
     finally:
@@ -690,8 +911,7 @@ async def worker_socket(ws: WebSocket):
 
 @app.websocket("/ws/dashboard")
 async def dashboard_socket(ws: WebSocket):
-    token = ws.headers.get("authorization", "")
-    token = token[7:].strip() if token.lower().startswith("bearer ") else ws.query_params.get("token")
+    token = token_from_request(ws)
     if not HUB_TOKEN:
         await ws.close(code=4403, reason="HUB_TOKEN is not configured")
         return
@@ -721,14 +941,16 @@ async def dashboard_socket(ws: WebSocket):
                 slot_id = str(msg.get("slot_id", ""))
                 slot = state.slots.get(slot_id)
                 if slot and slot.get("ws"):
-                    await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": msg.get("task_id") or slot.get("current_task_id")}))
+                    task_id = msg.get("task_id") or slot.get("current_task_id")
+                    state.db.audit("kill_task", slot["device_id"], slot_id, task_id)
+                    await slot["ws"].send_text(json.dumps({"type": "kill_task", "task_id": task_id}))
             elif event_type == "refresh":
                 await ws.send_json(state.snapshot())
             elif event_type == "resolve_approval":
                 try:
-                    approval = await state.orchestrator.resolve_approval(str(msg.get("subtask_id", "")), str(msg.get("decision", "")), str(msg.get("feedback", "")))
+                    approval = await state.resolve_approval(str(msg.get("subtask_id", "")), str(msg.get("decision", "")), str(msg.get("feedback", "")))
                     await ws.send_json({"type": "approval_resolved", "approval": approval})
-                except ValueError as exc:
+                except (HTTPException, ValueError) as exc:
                     await ws.send_json({"type": "error", "error": str(exc)})
     except WebSocketDisconnect:
         pass
@@ -744,7 +966,7 @@ def routing_role(value: str | None) -> str | None:
     return value
 
 
-@app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
+@app.post("/v1/chat/completions", dependencies=[Depends(require_worker_token)])
 async def chat_completions(request: Request):
     try:
         payload = await request.json()
@@ -778,7 +1000,7 @@ async def chat_completions(request: Request):
         return JSONResponse({"error": {"message": str(exc), "type": "configuration_error"}}, status_code=503)
 
 
-@app.get("/v1/models", dependencies=[Depends(require_token)])
+@app.get("/v1/models", dependencies=[Depends(require_worker_token)])
 async def models(role: str | None = None):
     catalogue = await state.pool.available_models(routing_role(role))
     return {"object": "list", "data": [

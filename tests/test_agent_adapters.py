@@ -26,7 +26,7 @@ class AdapterRegistryTests(unittest.TestCase):
         prompt = "修复测试中的空指针"
         expected = {
             "cli:codebuddy": ["codebuddy", "-p", prompt, "--permission-mode", "acceptEdits"],
-            "cli:codex": ["codex", "exec", "--full-auto", prompt],
+            "cli:codex": ["codex", "exec", "-s", "workspace-write", prompt],
             "cli:claude": ["claude", "-p", prompt, "--dangerously-skip-permissions"],
             "cli:gemini": ["gemini", "-p", prompt],
             "cli:aider": ["aider", "--yes", "--message", prompt],

@@ -39,6 +39,21 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS devices (
+                    device_id TEXT PRIMARY KEY, slot_id TEXT UNIQUE NOT NULL,
+                    host_name TEXT, worker_version TEXT,
+                    status TEXT NOT NULL DEFAULT 'active'
+                        CHECK(status IN ('active','pending','disabled','revoked')),
+                    token_hash TEXT UNIQUE, capabilities_json TEXT, plugin_versions_json TEXT,
+                    last_seen REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY, created_at REAL NOT NULL, event TEXT NOT NULL,
+                    device_id TEXT, slot_id TEXT, task_id TEXT, risk TEXT, detail TEXT
+                );
+                CREATE INDEX IF NOT EXISTS audit_device ON audit_logs(device_id, id);
+                CREATE INDEX IF NOT EXISTS audit_slot ON audit_logs(slot_id, id);
+                CREATE INDEX IF NOT EXISTS audit_task ON audit_logs(task_id, id);
                 CREATE TABLE IF NOT EXISTS pipelines (
                     pipeline_id TEXT PRIMARY KEY, requirement TEXT NOT NULL,
                     repo_path TEXT NOT NULL, test_command TEXT NOT NULL DEFAULT '',
@@ -104,6 +119,72 @@ class Database:
                 self._seed_env_providers(conn)
                 if conn.execute("SELECT 1 FROM providers LIMIT 1").fetchone():
                     conn.execute("PRAGMA user_version=1")
+
+    def provision_device(self, device_id, slot_id, digest):
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("""INSERT INTO devices(device_id,slot_id,token_hash,capabilities_json,
+                            plugin_versions_json,created_at,updated_at) VALUES(?,?,?,'[]','{}',?,?)""",
+                         (device_id, slot_id, digest, now, now))
+
+    def register_device(self, device_id, slot_id, msg):
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("""
+                INSERT INTO devices(device_id,slot_id,host_name,worker_version,capabilities_json,
+                                    plugin_versions_json,last_seen,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(device_id) DO UPDATE SET host_name=excluded.host_name,
+                    worker_version=excluded.worker_version,capabilities_json=excluded.capabilities_json,
+                    plugin_versions_json=excluded.plugin_versions_json,
+                    last_seen=excluded.last_seen,updated_at=excluded.updated_at
+                """, (device_id, slot_id, str(msg.get("host_name") or msg.get("hostname") or ""),
+                      str(msg.get("worker_version", "")), json.dumps(msg.get("capabilities", [])),
+                      json.dumps(msg.get("plugin_versions", {})), now, now, now))
+
+    def touch_device(self, device_id):
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE devices SET last_seen=?, updated_at=? WHERE device_id=?", (now, now, device_id))
+
+    def device_by_token(self, digest):
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT device_id FROM devices WHERE token_hash=? AND status='active'",
+                               (digest,)).fetchone()
+            return row[0] if row else None
+
+    def list_devices(self, device_id=None, slot_id=None):
+        query, args = "SELECT * FROM devices", ()
+        if device_id is not None:
+            query, args = query + " WHERE device_id=?", (device_id,)
+        elif slot_id is not None:
+            query, args = query + " WHERE slot_id=?", (slot_id,)
+        with self._lock, self._connect() as conn:
+            devices = [dict(row) for row in conn.execute(query + " ORDER BY device_id", args)]
+        for item in devices:
+            item["has_token"] = bool(item.pop("token_hash"))
+            for key in ("capabilities", "plugin_versions"):
+                item[key] = json.loads(item.pop(key + "_json"))
+        return devices
+
+    def change_device(self, device_id, status, token_hash=None):
+        with self._lock, self._connect() as conn:
+            conn.execute("""UPDATE devices SET status=?, updated_at=?,
+                token_hash=CASE WHEN ?='revoked' THEN NULL ELSE COALESCE(?,token_hash) END
+                WHERE device_id=?""", (status, time.time(), status, token_hash, device_id))
+
+    def audit(self, event, device_id=None, slot_id=None, task_id=None, risk=None, detail=None):
+        with self._lock, self._connect() as conn:
+            conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail)
+                            VALUES(?,?,?,?,?,?,?)""", (time.time(), event, device_id, slot_id, task_id, risk, detail))
+
+    def list_audit(self, device_id=None, slot_id=None, task_id=None, limit=100):
+        filters = {"device_id": device_id, "slot_id": slot_id, "task_id": task_id}
+        values = {key: value for key, value in filters.items() if value is not None}
+        where = " WHERE " + " AND ".join(key + "=?" for key in values) if values else ""
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM audit_logs" + where + " ORDER BY id DESC LIMIT ?", (*values.values(), limit))]
 
     def _seed_env_providers(self, conn: sqlite3.Connection) -> None:
         if conn.execute("SELECT 1 FROM providers LIMIT 1").fetchone():

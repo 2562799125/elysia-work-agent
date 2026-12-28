@@ -57,7 +57,7 @@ def _cli_args(executable: str, *fixed: str) -> Callable[[str, str], Sequence[str
 register_agent_adapter(AgentAdapter("cli:codebuddy", "WorkBuddy / CodeBuddy", "codebuddy",
                                     lambda prompt, test: ["codebuddy", "-p", prompt, "--permission-mode", "acceptEdits"]))
 register_agent_adapter(AgentAdapter("cli:codex", "Codex CLI", "codex",
-                                    lambda prompt, test: ["codex", "exec", "--full-auto", prompt]))
+                                    lambda prompt, test: ["codex", "exec", "-s", "workspace-write", prompt]))
 register_agent_adapter(AgentAdapter("cli:claude", "Claude Code CLI", "claude",
                                     lambda prompt, test: ["claude", "-p", prompt, "--dangerously-skip-permissions"]))
 register_agent_adapter(AgentAdapter("cli:gemini", "Gemini CLI", "gemini",

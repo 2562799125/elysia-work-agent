@@ -75,7 +75,7 @@ AGENT_CLI=aider
 
 旧版用户可保留 `API_KEYS=key1,key2` 和 `API_BASE_URL`。首次迁移且供应商表为空时，每个 Key 导入为独立供应商，优先级均为 100。后续以 SQLite 为准，重启不会覆盖面板配置或恢复已删除的供应商。旧流水线记录会保留。
 
-供应商密钥以明文保存在本机 SQLite 文件内。面板和管理接口只显示脱敏尾号，短密钥完全遮盖。请保护 `.env`、`master/data/` 和数据库备份，限制对主控的访问。向远程 Worker 提供 `HUB_TOKEN` 即可，无需分发上游密钥。
+供应商密钥以明文保存在本机 SQLite 文件内。面板和管理接口只显示脱敏尾号，短密钥完全遮盖。请保护 `.env`、`master/data/` 和数据库备份，限制对主控的访问。建议给每个远程 Worker 单独签发设备 Token，无需分发管理密钥或上游密钥。
 
 管理 API 包括：
 
@@ -93,14 +93,20 @@ AGENT_CLI=aider
 
 单机模式通过 `start_local.py` 启动多个独立 Worker 进程。每个 Worker 拥有独立 `slot_id`、角色和连接，任务分配方式与远程 Worker 相同。
 
-远程电脑只需要安装依赖并运行：
+在 Master 上使用管理凭据预先绑定设备和槽位。以下请求返回的 `token` 只显示一次，Master 仅保存 SHA-256 摘要。已有设备可省略请求体来轮换密钥。
 
 ```bash
-export HUB_TOKEN='与 Master 相同的密钥'
+curl -X POST http://127.0.0.1:8000/api/devices/office-coder-1/token \
+  -H "Authorization: Bearer $HUB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"slot_id":"office-coder-1"}'
+```
+
+在远程电脑上安装依赖，通过安全渠道设置环境变量 `DEVICE_TOKEN` 后运行以下命令。设备 ID 默认等于槽位 ID，也可用 `DEVICE_ID` 或 `--device-id` 指定。
+
+```bash
 export WORKSPACE_ROOT='/Users/me/project'
 python worker/worker.py \
   --master ws://master-tailnet-host:8000/ws/worker \
-  --token "$HUB_TOKEN" \
   --slot-id office-coder-1 \
   --role coder \
   --workspace "$WORKSPACE_ROOT" \
@@ -111,7 +117,7 @@ python worker/worker.py \
 
 ## Worker WebSocket 协议
 
-连接地址为 `/ws/worker?token=<HUB_TOKEN>`，也可以使用 `Authorization: Bearer <HUB_TOKEN>`。连接后第一条消息必须是 `register`。
+连接地址为 `/ws/worker`，推荐使用 `Authorization: Bearer <DEVICE_TOKEN>`。旧版仍可使用全局 `HUB_TOKEN`。连接后第一条消息必须是 `register`。
 
 Worker 注册：
 
@@ -244,7 +250,7 @@ Master 提供：
 - `POST /v1/chat/completions`
 - `GET /v1/models`
 
-两个接口都受 `HUB_TOKEN` 保护，推荐使用 `Authorization: Bearer <HUB_TOKEN>`。供应商需要兼容 OpenAI Chat Completions 协议。仅支持 Responses API 的网关需要自行提供协议转换。
+两个接口都接受活跃设备的独立 Token 或 `HUB_TOKEN`。供应商需要兼容 OpenAI Chat Completions 协议。仅支持 Responses API 的网关需要自行提供协议转换。
 
 - **角色与优先级**　`role_scope` 可选 `all`、`planner`、`coder`、`reviewer`。先筛选启用、未冷却且符合角色与模型的供应商，数字越小越优先。同优先级先使用绑定对应角色的供应商，然后使用通用供应商。同条件下轮询。请求顶层的 `role` 用于本地调度，不会传给上游，`messages` 内的角色保持原样。
 - **自动匹配**　内置 Agent 优先使用流水线指定的 `model`，其次使用 Worker 的 `AGENT_MODEL`。两者都留空时，Worker 通过 `GET /v1/models?role=coder` 等请求获取当前角色的可用模型。Master 会探测尚无缓存和默认模型的供应商，并按调度顺序列出默认模型和缓存模型。自动模式可在切换供应商时改用备选供应商的模型。
@@ -255,7 +261,11 @@ Master 提供：
 
 Worker 对 `workspace`、`subdir` 和文件操作执行路径规范化检查，拒绝跳出 `WORKSPACE_ROOT` 的路径。命令由 Worker 在本地执行，请只连接可信 Master，并优先通过 Tailscale ACL、反向代理和防火墙限制访问范围。
 
-所有 HTTP 接口和两个 WebSocket 接口都校验 `HUB_TOKEN`。大屏 HTML 本身先加载，浏览器随后使用 Token 连接管理 API 和 Dashboard WebSocket。
+管理 API 和 Dashboard WebSocket 要求全局 `HUB_TOKEN`。持有它的旧版 Worker 可自动注册新身份，因此迁移后请轮换全局密钥，并从远程机器移除旧密钥。
+
+- `GET /api/devices` 和 `GET /api/devices/{device_id}` 查询设备。向设备路径追加 `/disable`、`/revoke`、`/approve` 或 `/restart-worker` 并发送 POST，即可禁用、吊销、重新启用或请求空闲 Worker 重启。禁用和吊销都会断开连接、取消待审批命令。吊销还会清除凭据，重新启用后需重新签发。
+- 高风险手动命令返回 HTTP 202。通过 `GET /api/approvals` 查看待办，向 `POST /api/approvals/{approval_id}` 提交 `{"decision":"approve"}` 批准或 `{"decision":"reject"}` 拒绝。待办仅保存在内存中，Master 重启后需重新提交。规则按命令文本识别风险，无法覆盖所有脚本和动态构造的命令。
+- `GET /api/audit` 可组合使用 `device_id`、`slot_id`、`task_id` 和 `limit`（1 至 1000）。记录按最新优先返回。命令和审批意见会写入数据库，请勿在其中填写密钥。
 
 ## 验证建议
 
@@ -283,7 +293,7 @@ python -c "import master.main; import worker.worker; import worker.agent_runner;
 | --- | --- | --- |
 | `api` | Master `/v1/chat/completions` | 内置读、写、运行测试工具循环 |
 | `cli:codebuddy` | `codebuddy -p "<prompt>" --permission-mode acceptEdits` | WorkBuddy / CodeBuddy |
-| `cli:codex` | `codex exec --full-auto "<prompt>"` | Codex CLI 非交互执行 |
+| `cli:codex` | `codex exec -s workspace-write "<prompt>"` | Codex CLI 非交互执行 |
 | `cli:claude` | `claude -p "<prompt>" --dangerously-skip-permissions` | Claude Code |
 | `cli:gemini` | `gemini -p "<prompt>"` | Gemini CLI 非交互模式 |
 | `cli:aider` | `aider --yes --message "<prompt>"` | Aider |
