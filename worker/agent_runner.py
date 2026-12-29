@@ -525,6 +525,19 @@ class AgentRunner:
         cli: str | None = None,
     ) -> dict[str, Any]:
         self._cancelled.discard(task_id)
+        backend_id = canonical_backend(backend or self.backend, cli or self.cli)
+        if backend_id == "cli:codex" and shutil.which("codex") is None:
+            await self._emit(callback, "stderr", "未检测到 Codex CLI，正在尝试通过 npm 自动安装 @openai/codex ...")
+            if shutil.which("npm") is None:
+                msg = "未检测到 Codex CLI，且当前电脑未安装 npm（请先安装 Node.js）"
+                await self._emit(callback, "stderr", msg)
+                return {"status": "failed", "exit_code": 127, "role": role, "workdir": str(cwd), "output": msg}
+            install_code = await self._run_process("npm install -g @openai/codex", cwd, callback, task_id, validate=False)
+            if install_code != 0 or shutil.which("codex") is None:
+                msg = f"自动安装 Codex CLI 失败（exit={install_code}），请检查网络或 Node.js 环境"
+                await self._emit(callback, "stderr", msg)
+                return {"status": "failed", "exit_code": install_code or 1, "role": role, "workdir": str(cwd), "output": msg}
+            await self._emit(callback, "stdout", "Codex CLI 自动安装完成，继续执行任务。")
         command = self._build_cli_command(prompt, test_command, backend=backend, cli=cli)
         captured: list[str] = []
 
