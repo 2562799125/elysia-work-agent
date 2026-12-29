@@ -1437,6 +1437,31 @@ async def slot_ask(slot_id: str, payload: dict[str, Any], request: Request) -> d
             "current_command": prompt[:160],
             "started_at": time.time(),
         })
+        if backend == "mcp:codex-pc":
+            config = _mcp_servers_config().get("codex-pc")
+            if not config or _mcp_transport(config) != "http":
+                raise HTTPException(400, "codex-pc MCP server is not configured")
+            async def _run_codex_pc_ask():
+                reply_text = ""
+                try:
+                    await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": f"正在通过 codex-pc MCP 询问 Windows 2 号：{prompt}"})
+                    _, session = await _mcp_http_request(config, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}})
+                    await _mcp_http_request(config, "notifications/initialized", {}, session)
+                    args: dict[str, Any] = {"question": prompt}
+                    if subdir:
+                        args["project"] = subdir
+                    res, _ = await _mcp_http_request(config, "tools/call", {"name": "ask_codex", "arguments": args}, session)
+                    items = ((res or {}).get("result") or {}).get("content") or []
+                    reply_text = str(_mcp_redact("\n".join(str(x.get("text", "")) for x in items if isinstance(x, dict)).strip(), _mcp_secrets(config))) or "codex-pc 已完成，无文本返回。"
+                    state.db.update_task(task_id, "succeeded", 0, reply_text[:4000])
+                except Exception as exc:
+                    reply_text = f"codex-pc 调用失败：{exc}"
+                    state.db.update_task(task_id, "failed", 1, reply_text[:4000])
+                await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": reply_text[:4000]})
+                slot.update({"status": "idle", "current_task_id": None, "current_stage": "", "current_command": ""})
+                await state.broadcast({"type": "task_done", "slot_id": slot_id, "task_id": task_id, "slot": state._public_slot(slot)})
+            asyncio.create_task(_run_codex_pc_ask())
+            return {"task_id": task_id, "slot_id": slot_id, "status": "running", "kind": "mcp:codex-pc"}
         message = {
             "type": "run_task",
             "task_id": task_id,
@@ -1490,6 +1515,8 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     allowed = set(backend_catalog(slot))
     if str(slot.get("role", "")).lower() in {"planner", "reviewer"}:
         allowed.add("external_mcp")
+    if slot_id == "win-coder-2":
+        allowed.add("mcp:codex-pc")
     backend = requested.lower() if requested.lower() in allowed else canonical_backend(requested, cli)
     aliases = {"api", "internal", "cli"}
     if requested and requested.lower() not in aliases and requested.lower() not in allowed:
