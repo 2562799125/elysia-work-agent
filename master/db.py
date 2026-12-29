@@ -331,6 +331,14 @@ class Database:
             conn.execute("UPDATE master_chats SET external_session_id=?, updated_at=? WHERE chat_id=?", (str(external_session_id or ""), time.time(), str(chat_id)))
         return self.get_master_chat(chat_id, include_messages=False)
 
+    def rename_master_chat(self, chat_id: str, title: str) -> dict[str, Any] | None:
+        title = str(title or "").strip()
+        if not title:
+            raise ValueError("title is required")
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE master_chats SET title=?, updated_at=? WHERE chat_id=?", (title[:120], time.time(), str(chat_id)))
+        return self.get_master_chat(chat_id, include_messages=True)
+
     def delete_master_chat(self, chat_id: str) -> bool:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM master_chat_messages WHERE chat_id=?", (str(chat_id),))

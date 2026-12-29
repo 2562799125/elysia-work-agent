@@ -731,6 +731,18 @@ async def get_master_chat(chat_id: str) -> dict[str, Any]:
     return {"chat": _chat_or_404(chat_id)}
 
 
+@app.patch("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
+async def rename_master_chat(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        raise HTTPException(400, "title is required")
+    chat = state.db.rename_master_chat(chat_id, title)
+    if not chat:
+        raise HTTPException(404, "chat not found")
+    state.db.audit("master_chat_renamed", task_id=chat_id, detail=title, operator=request.headers.get("X-Operator", "operator"))
+    return {"chat": chat}
+
+
 @app.delete("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
 async def delete_master_chat(chat_id: str, request: Request) -> dict[str, Any]:
     if not state.db.delete_master_chat(chat_id):
