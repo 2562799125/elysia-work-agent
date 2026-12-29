@@ -167,6 +167,7 @@
       <div class="topbar-spacer"></div>
       <div class="top-actions">
         <button id="deviceManage" type="button" class="top-button" aria-haspopup="dialog" aria-controls="deviceModal">设备与审计</button>
+        <button id="mcpManage" type="button" class="top-button" aria-haspopup="dialog" aria-controls="mcpModal">MCP 工具</button>
         <button id="providerManage" type="button" class="pool-pill" aria-haspopup="dialog" title="打开供应商管理">
           <span class="pool-pill-label">API 号卡池</span><span id="keyPool" class="pool-summary"><span class="pool-chip">请连接</span></span>
         </button>
@@ -301,6 +302,18 @@
           </table>
         </div>
       </section>
+    </div>
+  </dialog>
+
+  <dialog id="mcpModal" class="admin-dialog" aria-labelledby="mcpTitle">
+    <div class="modal-head"><h3 id="mcpTitle">MCP 工具</h3><button id="closeMcp" class="modal-close" type="button" aria-label="关闭 MCP 工具">×</button></div>
+    <div class="admin-body">
+      <div class="admin-tools"><label>服务<select id="mcpServerSelect" class="control" aria-label="MCP 服务"></select></label><button id="mcpRefresh" class="top-button" type="button">刷新工具</button></div>
+      <div id="mcpStatus" class="composer-status" role="status"></div>
+      <label class="field">工具<select id="mcpToolSelect" class="control" aria-label="MCP 工具"></select></label>
+      <label class="field">JSON 参数<textarea id="mcpArguments" class="control" rows="7" spellcheck="false">{}</textarea></label>
+      <div class="admin-tools"><button id="mcpCall" class="primary-button" type="button">调用工具</button></div>
+      <pre id="mcpResult" class="modal-raw" aria-live="polite"></pre>
     </div>
   </dialog>
 
@@ -573,6 +586,12 @@
   function focusProvider(p){editProvider(p);$('#providerName').focus();form.scrollIntoView({block:'nearest'})}
   $('#providerList').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const data=b.dataset,id=data.providerEdit||data.providerProbe||data.providerToggle||data.providerDelete,p=state.providers.find(row=>row.id===id);if(!p)return;note('#providerListStatus');if(data.providerEdit)return focusProvider(p);if(data.providerDelete&&!confirm(`确定删除供应商「${p.name}」？`))return;const url='/api/providers/'+encodeURIComponent(id);b.disabled=true;try{if(data.providerProbe){note('#providerListStatus','正在测试已保存的供应商…');const d=await api('/api/providers/probe',{method:'POST',body:JSON.stringify({provider_id:id})});note('#providerListStatus',p.name+' · '+probeReport(d),d.ok?'ok':'error');if(d.ok&&draft.id===id&&!keyInput.value&&cleanUrl(baseInput.value)===draft.base){modelChoices(d.models);if(!modelInput.value)modelInput.value=d.provider?.default_model??d.recommended_model??draft.models[0]??''}}else if(data.providerToggle){await api(url+'/toggle',{method:'POST',body:JSON.stringify({enabled:!enabled(p)})})}else{await api(url,{method:'DELETE'});if(draft.id===id)editProvider()}reloadPool()}catch(e){note('#providerListStatus','操作失败：'+e.message,'error')}finally{b.disabled=false}};
   $('#providerManage').onclick=()=>{if(!state.token){$('#tokenInput').focus();setConn('请先连接');return}editProvider();note('#providerListStatus');modal.showModal();reloadPool()};$('#newProvider').onclick=()=>focusProvider();$('#closeProviderModal').onclick=()=>modal.close();modal.onclose=()=>editProvider();
+  const mcpModal=$('#mcpModal');let mcpServers=[];
+  async function loadMcpServers(){const rows=await api('/api/mcp/servers');mcpServers=rows;const select=$('#mcpServerSelect');select.replaceChildren(...rows.map(x=>new Option(`${x.name} · ${x.transport}`,x.name)));if(rows.length)await loadMcpTools(rows[0].name);else{$('#mcpStatus').textContent='暂无已配置 MCP 服务';$('#mcpToolSelect').replaceChildren()}}
+  async function loadMcpTools(name){if(!name)return;$('#mcpStatus').textContent='正在加载工具…';try{const d=await api('/api/mcp/servers/'+encodeURIComponent(name)+'/tools');const tools=d.tools||[];$('#mcpToolSelect').replaceChildren(...tools.map(x=>new Option(x.name||'未命名工具',x.name||'')));$('#mcpStatus').textContent=tools.length?`已发现 ${tools.length} 个工具 · ${d.transport||''}`:(d.status||'未发现工具');}catch(e){$('#mcpStatus').textContent='加载失败 · '+e.message;$('#mcpToolSelect').replaceChildren()}}
+  $('#mcpServerSelect').onchange=e=>loadMcpTools(e.target.value);$('#mcpRefresh').onclick=()=>loadMcpTools($('#mcpServerSelect').value);$('#closeMcp').onclick=()=>mcpModal.close();
+  $('#mcpCall').onclick=async()=>{const name=$('#mcpServerSelect').value,tool=$('#mcpToolSelect').value;let argumentsValue;try{argumentsValue=JSON.parse($('#mcpArguments').value||'{}')}catch(e){$('#mcpStatus').textContent='参数必须是有效 JSON';return}if(!tool||!argumentsValue||Array.isArray(argumentsValue)||typeof argumentsValue!=='object'){ $('#mcpStatus').textContent='请选择工具并填写 JSON 对象参数';return}$('#mcpCall').disabled=true;try{const d=await api('/api/mcp/servers/'+encodeURIComponent(name)+'/call',{method:'POST',body:JSON.stringify({tool,arguments:argumentsValue})});$('#mcpResult').textContent=JSON.stringify(d,null,2);$('#mcpStatus').textContent='调用完成';}catch(e){$('#mcpStatus').textContent='调用失败 · '+e.message;$('#mcpResult').textContent=''}finally{$('#mcpCall').disabled=false}};
+  $('#mcpManage').onclick=async()=>{if(!state.token){$('#tokenInput').focus();setConn('请先连接');return}mcpModal.showModal();try{await loadMcpServers()}catch(e){$('#mcpStatus').textContent='加载失败 · '+e.message}};
   setInterval(()=>{if(state.token)reloadPool()},5000);if(state.token)connect();else{renderWorkspace();renderApprovals([])}
 })();
 </script>

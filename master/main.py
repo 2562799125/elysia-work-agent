@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -95,6 +95,121 @@ DB_PATH = str(_db_path.resolve())
 API_KEYS = [x.strip() for x in os.getenv("API_KEYS", os.getenv("DEEPSEEK_KEYS", "")).split(",") if x.strip()]
 API_BASE_URL = os.getenv("API_BASE_URL", os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")).rstrip("/")
 ALLOWED_CHAT_BRAINS = {"codex", "gemini", "antigravity"}
+
+
+# MCP client configuration is deliberately kept separate from the public API
+# representation.  In particular, headers and environment mappings can carry
+# credentials and are never returned or written to the audit database.
+def _mcp_config_path() -> Path:
+    return Path(os.path.expanduser(os.getenv("MCP_CONFIG_PATH", str(Path.home() / ".gemini" / "config" / "mcp_config.json"))))
+
+
+def _mcp_servers_config() -> dict[str, dict[str, Any]]:
+    path = _mcp_config_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
+    return {str(name): value for name, value in servers.items() if isinstance(value, dict)} if isinstance(servers, dict) else {}
+
+
+def _mcp_transport(config: dict[str, Any]) -> str:
+    value = str(config.get("transport") or "").lower()
+    return "http" if value in {"http", "sse", "streamable-http", "streamable_http"} or config.get("serverUrl") or config.get("url") else "stdio"
+
+
+def _mcp_public_servers() -> list[dict[str, Any]]:
+    result = []
+    for name, config in _mcp_servers_config().items():
+        transport = _mcp_transport(config)
+        if transport == "http":
+            raw_target = str(config.get("serverUrl") or config.get("url") or "")
+            try:
+                parts = urlsplit(raw_target)
+                # Query strings and userinfo are common places for accidental
+                # token leakage in hand-written MCP configs.
+                target = urlunsplit((parts.scheme, parts.netloc.split("@")[-1], parts.path, "", ""))
+            except ValueError:
+                target = ""
+        else:
+            command = str(config.get("command") or "")
+            target = Path(command).name if command else ""
+        timeout = config.get("timeout_seconds", config.get("timeout", 60))
+        try:
+            timeout = max(1, min(3600, int(timeout)))
+        except (TypeError, ValueError):
+            timeout = 60
+        result.append({"name": name, "transport": transport, "target": target, "timeout_seconds": timeout})
+    return result
+
+
+def _mcp_secrets(config: dict[str, Any]) -> list[str]:
+    values: list[str] = []
+    for key in ("headers", "env"):
+        mapping = config.get(key)
+        if isinstance(mapping, dict):
+            values.extend(str(value) for value in mapping.values() if value)
+    return values
+
+
+def _mcp_redact(value: Any, secrets: list[str] | None = None) -> Any:
+    blocked = {"headers", "authorization", "env", "environment", "token", "api_key", "apikey"}
+    secrets = [x for x in (secrets or []) if x]
+    if isinstance(value, dict):
+        return {str(k): ("[REDACTED]" if str(k).lower() in blocked else _mcp_redact(v, secrets)) for k, v in value.items() if str(k).lower() not in blocked}
+    if isinstance(value, list):
+        return [_mcp_redact(v, secrets) for v in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[REDACTED]")
+    return value
+
+
+def _mcp_jsonrpc_payload(response: httpx.Response) -> Any:
+    content_type = response.headers.get("content-type", "").lower()
+    if "text/event-stream" in content_type or response.text.lstrip().startswith("data:"):
+        chunks = []
+        for line in response.text.splitlines():
+            if line.startswith("data:"):
+                data = line[5:].strip()
+                if data and data != "[DONE]":
+                    chunks.append(data)
+        if not chunks:
+            return {}
+        try:
+            return json.loads(chunks[-1])
+        except ValueError:
+            return {"text": chunks[-1]}
+    try:
+        return response.json()
+    except ValueError:
+        return {"text": response.text}
+
+
+async def _mcp_http_request(config: dict[str, Any], method: str, params: dict[str, Any] | None = None, session_id: str | None = None) -> tuple[Any, str | None]:
+    url = str(config.get("serverUrl") or config.get("url") or "").strip()
+    if not url:
+        raise HTTPException(502, "MCP server URL is missing")
+    headers = {str(k): str(v) for k, v in (config.get("headers") or {}).items()} if isinstance(config.get("headers"), dict) else {}
+    headers.setdefault("Content-Type", "application/json")
+    headers.setdefault("Accept", "application/json, text/event-stream")
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+    try:
+        seconds = int(config.get("timeoutSeconds", config.get("timeout_seconds", config.get("timeout", 60))))
+    except (TypeError, ValueError):
+        seconds = 60
+    try:
+        async with httpx.AsyncClient(timeout=max(1, min(3600, seconds)), trust_env=False) as client:
+            response = await client.post(url, headers=headers, json={"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": method, "params": params or {}})
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "MCP upstream timed out") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "MCP upstream unavailable") from exc
+    if response.status_code >= 400:
+        raise HTTPException(502, "MCP upstream returned an error")
+    return _mcp_jsonrpc_payload(response), response.headers.get("Mcp-Session-Id") or response.headers.get("mcp-session-id") or session_id
 
 
 def iso_now() -> str:
@@ -1060,6 +1175,63 @@ async def rollback_plugin(slot_id: str, plugin_id: str, request: Request):
 async def audit_logs(device_id: str | None = None, slot_id: str | None = None,
                      task_id: str | None = None, limit: int = Query(100, ge=1, le=1000)):
     return {"logs": state.db.list_audit(device_id, slot_id, task_id, limit)}
+
+
+@app.get("/api/mcp/servers", dependencies=[Depends(require_token)])
+async def mcp_servers() -> list[dict[str, Any]]:
+    return _mcp_public_servers()
+
+
+def _mcp_config_or_404(name: str) -> dict[str, Any]:
+    config = _mcp_servers_config().get(name)
+    if not config:
+        raise HTTPException(404, "MCP server not found")
+    return config
+
+
+@app.get("/api/mcp/servers/{name}/tools", dependencies=[Depends(require_token)])
+async def mcp_server_tools(name: str) -> dict[str, Any]:
+    config = _mcp_config_or_404(name)
+    if _mcp_transport(config) == "stdio":
+        if name == "multi-agent-workbench":
+            try:
+                from .mcp_server import TOOLS
+            except ImportError:
+                from mcp_server import TOOLS
+            return {"name": name, "transport": "stdio", "configured": True, "status": "local tools available", "tools": _mcp_redact(TOOLS, _mcp_secrets(config))}
+        return {"name": name, "transport": "stdio", "configured": True, "status": "stdio service configured", "tools": []}
+    try:
+        initialized, session = await _mcp_http_request(config, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}})
+        await _mcp_http_request(config, "notifications/initialized", {}, session)
+        listed, _ = await _mcp_http_request(config, "tools/list", {}, session)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "MCP tools discovery failed") from exc
+    result = listed.get("result", listed) if isinstance(listed, dict) else {}
+    return {"name": name, "transport": "http", "tools": _mcp_redact(result.get("tools", []) if isinstance(result, dict) else [], _mcp_secrets(config))}
+
+
+@app.post("/api/mcp/servers/{name}/call", dependencies=[Depends(require_token)])
+async def mcp_server_call(name: str, payload: dict[str, Any], request: Request) -> Any:
+    config = _mcp_config_or_404(name)
+    tool = str(payload.get("tool") or "").strip()
+    arguments = payload.get("arguments", {})
+    if not tool or not isinstance(arguments, dict):
+        raise HTTPException(400, "tool and object arguments are required")
+    if _mcp_transport(config) == "stdio":
+        raise HTTPException(400, "stdio MCP tools are available locally and cannot be called by this bridge")
+    try:
+        value, session = await _mcp_http_request(config, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}})
+        await _mcp_http_request(config, "notifications/initialized", {}, session)
+        result, _ = await _mcp_http_request(config, "tools/call", {"name": tool, "arguments": arguments}, session)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, "MCP tool call failed") from exc
+    operator = request.headers.get("X-Operator", "operator")[:200]
+    state.db.audit("mcp_tool_call", task_id=name, detail=tool, operator=operator)
+    return _mcp_redact(result, _mcp_secrets(config))
 
 
 @app.get("/api/tasks", dependencies=[Depends(require_token)])
