@@ -731,6 +731,14 @@ async def get_master_chat(chat_id: str) -> dict[str, Any]:
     return {"chat": _chat_or_404(chat_id)}
 
 
+@app.delete("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
+async def delete_master_chat(chat_id: str, request: Request) -> dict[str, Any]:
+    if not state.db.delete_master_chat(chat_id):
+        raise HTTPException(404, "chat not found")
+    state.db.audit("master_chat_deleted", task_id=chat_id, operator=request.headers.get("X-Operator", "operator"))
+    return {"ok": True, "chat_id": chat_id}
+
+
 @app.post("/api/chats/{chat_id}/messages", dependencies=[Depends(require_token)])
 async def post_master_chat_message(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
     chat = _chat_or_404(chat_id)
