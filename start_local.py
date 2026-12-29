@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start one local master, two parallel Codex coders, a planner, and a reviewer.
+"""Start Master, optional codex-mac MCP, and mac-codex, mac-gemini, mac-antigravity.
 
 The script intentionally uses subprocesses rather than threads. Each slot has a
 separate process and can be replaced later by a worker running on another
@@ -53,25 +53,33 @@ def main() -> int:
     master_cmd = [sys.executable, "-m", "uvicorn", "master.main:app", "--host", host, "--port", str(port)]
     print("启动 Master:", " ".join(master_cmd))
     processes.append(subprocess.Popen(master_cmd, cwd=str(ROOT), env=env))
+    if env.get("CODEX_MAC_TOKEN", "").strip():
+        print("启动本机 codex-mac MCP")
+        processes.append(subprocess.Popen(
+            [sys.executable, str(ROOT / "mac_mcp" / "codex_mac_server.py")],
+            cwd=str(ROOT), env=env,
+        ))
+    else:
+        print("未配置 CODEX_MAC_TOKEN，跳过本机 codex-mac MCP，工作台继续启动。")
     time.sleep(float(os.getenv("LOCAL_START_DELAY", "1.5")))
 
     slots = [
         ("mac-codex", "coder", "cli:codex"),
-        ("mac-codex-2", "coder", "cli:codex"),
         ("mac-gemini", "planner", "api"),
         ("mac-antigravity", "reviewer", "api"),
     ]
     for slot_id, role, backend in slots:
         slot_env = env.copy()
+        slot_env.pop("CODEX_MAC_TOKEN", None)
         slot_env["AGENT_BACKEND"] = backend
         cmd = [sys.executable, str(WORKER_SCRIPT), "--master", worker_ws,
                "--slot-id", slot_id, "--role", role, "--workspace", str(workspace),
                "--host-name", socket.gethostname()]
-        print("启动 Worker:", " ".join(cmd), f"[backend={backend}]")
+        print("启动 Worker:", slot_id, f"[backend={backend}]")
         processes.append(subprocess.Popen(cmd, cwd=str(ROOT), env=slot_env))
 
     def stop(*_: object) -> None:
-        print("正在停止本地 Master 和 Worker…")
+        print("正在停止本地 Master、MCP 和 Worker…")
         for process in reversed(processes):
             if process.poll() is None:
                 process.terminate()
@@ -89,6 +97,7 @@ def main() -> int:
         while True:
             dead = [p for p in processes if p.poll() is not None]
             if dead:
+                stop()
                 return max((p.returncode or 0) for p in dead)
             time.sleep(1)
     except KeyboardInterrupt:

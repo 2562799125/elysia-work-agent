@@ -111,11 +111,19 @@ def _mcp_servers_config() -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        return {}
+        data = {}
     servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
     if not isinstance(servers, dict):
-        return {}
-    bindings = data.get("slot_bindings")
+        servers = {}
+    bindings = data.get("slot_bindings") if isinstance(data, dict) else None
+    # Only attach the environment credential to our own literal loopback URL.
+    token = os.getenv("CODEX_MAC_TOKEN", "").strip()
+    port = os.getenv("CODEX_MAC_PORT", "24782")
+    if token and port.isascii() and port.isdigit() and len(port) <= 5 and 0 < int(port) <= 65535:
+        servers.setdefault("codex-mac", {
+            "url": f"http://127.0.0.1:{int(port)}/mcp",
+            "headers": {"Authorization": f"Bearer {token}"}, "timeout_seconds": 200,
+        })
     result = {}
     for name, config in servers.items():
         if isinstance(config, dict):
@@ -272,7 +280,7 @@ def _hostname(value: Any) -> str:
 
 # Legacy deployments predate explicit bindings. Never apply this default to
 # a public endpoint or override an explicit (even empty) binding.
-_LEGACY_BINDINGS = {"codex-pc": "win-coder-2"}
+_LEGACY_BINDINGS = {"codex-pc": "win-coder-2", "codex-mac": "mac-codex"}
 _mcp_health: dict[str, tuple[str, str]] = {}
 
 
@@ -292,6 +300,8 @@ def _matches_slot(name: str, config: dict[str, Any], slot: dict[str, Any]) -> bo
     bindings = overrides.get(name, config.get("slot_bindings")) if isinstance(overrides, dict) else None
     if bindings is not None:
         return sid in bindings if isinstance(bindings, list) else sid == bindings
+    if name == "codex-mac":
+        return sid == _LEGACY_BINDINGS[name] and host in {"127.0.0.1", "localhost"}
     if host in {_hostname(slot.get(k)) for k in ("host_name", "hostname", "host", "url", "ip", "peer_host")}:
         return True
     try:
