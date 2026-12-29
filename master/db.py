@@ -345,6 +345,32 @@ class Database:
             cur = conn.execute("DELETE FROM master_chats WHERE chat_id=?", (str(chat_id),))
             return cur.rowcount > 0
 
+    def list_pending_master_chats(self, brain: str = "") -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            params: list[Any] = []
+            where = ""
+            if brain:
+                where = " WHERE c.brain=?"
+                params.append(str(brain).strip().lower())
+            rows = conn.execute(
+                f"""SELECT c.*, m.id AS last_message_id, m.role AS last_role, m.content AS last_content, m.created_at AS last_created_at
+                    FROM master_chats c
+                    JOIN master_chat_messages m ON m.id = (
+                        SELECT id FROM master_chat_messages WHERE chat_id=c.chat_id ORDER BY id DESC LIMIT 1
+                    ){where}
+                    AND m.role='user'
+                    ORDER BY m.created_at ASC""" if where else
+                """SELECT c.*, m.id AS last_message_id, m.role AS last_role, m.content AS last_content, m.created_at AS last_created_at
+                    FROM master_chats c
+                    JOIN master_chat_messages m ON m.id = (
+                        SELECT id FROM master_chat_messages WHERE chat_id=c.chat_id ORDER BY id DESC LIMIT 1
+                    )
+                    WHERE m.role='user'
+                    ORDER BY m.created_at ASC""",
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def list_audit(self, device_id=None, slot_id=None, task_id=None, limit=100):
         filters = {"device_id": device_id, "slot_id": slot_id, "task_id": task_id}
         values = {key: value for key, value in filters.items() if value is not None}

@@ -841,6 +841,11 @@ async def create_master_chat(payload: dict[str, Any]) -> dict[str, Any]:
     return {"chat": state.db.create_master_chat(brain, payload.get("title"))}
 
 
+@app.get("/api/chats/pending", dependencies=[Depends(require_token)])
+async def list_pending_chats(brain: str = Query("")) -> dict[str, Any]:
+    return {"chats": state.db.list_pending_master_chats(brain)}
+
+
 @app.get("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
 async def get_master_chat(chat_id: str) -> dict[str, Any]:
     return {"chat": _chat_or_404(chat_id)}
@@ -866,6 +871,63 @@ async def delete_master_chat(chat_id: str, request: Request) -> dict[str, Any]:
     return {"ok": True, "chat_id": chat_id}
 
 
+async def _push_chat_message(chat_id: str, role: str, content: str, brain: str) -> dict[str, Any]:
+    msg = state.db.add_master_chat_message(chat_id, role, content, brain)
+    chat = state.db.get_master_chat(chat_id, include_messages=False)
+    await state.broadcast({"type": "master_chat_message", "message": msg, "chat": chat})
+    return msg
+
+
+async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str) -> None:
+    reply_text = ""
+    role = "assistant"
+    try:
+        if brain == "codex":
+            config = _mcp_servers_config().get("codex-pc")
+            if config and _mcp_transport(config) == "http":
+                try:
+                    _, session = await _mcp_http_request(
+                        config, "initialize",
+                        {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}},
+                    )
+                    await _mcp_http_request(config, "notifications/initialized", {}, session)
+                    result, _ = await _mcp_http_request(config, "tools/call", {"name": "ask_codex", "arguments": {"question": prompt}}, session)
+                    content_items = ((result or {}).get("result") or {}).get("content") or []
+                    reply_text = "\n".join(str(x.get("text", "")) for x in content_items if isinstance(x, dict)).strip()
+                    reply_text = str(_mcp_redact(reply_text, _mcp_secrets(config)))
+                except Exception:
+                    reply_text = ""
+            if not reply_text:
+                import shutil
+                codex_bin = shutil.which("codex")
+                if not codex_bin:
+                    raise RuntimeError("未检测到本机 codex CLI，且 codex-pc MCP 暂不可用")
+                proc = await asyncio.create_subprocess_exec(
+                    codex_bin, "exec", "-s", "read-only", prompt,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+                reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
+                if not reply_text:
+                    reply_text = f"codex exec 已完成（exit={proc.returncode}）"
+        elif brain == "gemini":
+            import shutil
+            gemini_bin = shutil.which("gemini")
+            if not gemini_bin:
+                raise RuntimeError("未检测到本机 gemini CLI")
+            proc = await asyncio.create_subprocess_exec(
+                gemini_bin, "-p", prompt,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+            reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
+    except Exception as exc:
+        role = "system"
+        reply_text = f"自动回复失败：{exc}"
+    if reply_text:
+        await _push_chat_message(chat_id, role, reply_text[:12000], brain)
+
+
 @app.post("/api/chats/{chat_id}/messages", dependencies=[Depends(require_token)])
 async def post_master_chat_message(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
     chat = _chat_or_404(chat_id)
@@ -873,7 +935,7 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
     if not content:
         raise HTTPException(400, "content is required")
     role = str(payload.get("role") or "user").strip() or "user"
-    message = state.db.add_master_chat_message(chat_id, role, content, chat["brain"])
+    message = await _push_chat_message(chat_id, role, content, chat["brain"])
     external = payload.get("external_session_id")
     if external is not None:
         state.db.update_master_chat_session(chat_id, str(external))
@@ -881,9 +943,13 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
                    detail=json.dumps({"role": role, "brain": chat["brain"]}, ensure_ascii=False),
                    operator=request.headers.get("X-Operator", "operator"))
     response: dict[str, Any] = {"message": message, "chat": state.db.get_master_chat(chat_id, include_messages=False)}
-    if chat["brain"] == "antigravity":
+    if role == "user" and chat["brain"] == "antigravity":
+        await state.broadcast({"type": "master_chat_pending", "chat_id": chat_id, "brain": "antigravity", "message": message})
         response["status"] = "waiting_bridge"
         response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
+    elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini"}:
+        asyncio.create_task(_auto_reply_master_chat(chat_id, chat["brain"], content))
+        response["status"] = "auto_replying"
     return response
 
 
