@@ -21,7 +21,9 @@ HUB_TOKEN = os.getenv("HUB_TOKEN", "")
 
 TOOLS: list[dict[str, Any]] = [
     {"name": "list_slots", "description": "查看所有 Mac/Windows Worker 槽位状态和最近日志", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "run_slot_command", "description": "向指定 Worker 槽位下发一条命令", "inputSchema": {"type": "object", "required": ["slot_id", "command"], "properties": {"slot_id": {"type": "string"}, "command": {"type": "string"}, "subdir": {"type": "string"}}}},
+    {"name": "list_plugins", "description": "查看指定 Worker 槽位已安装的插件", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}}}},
+    {"name": "slot_health", "description": "查看指定 Worker 槽位健康状态", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}}}},
+    {"name": "run_slot_command", "description": "向指定 Worker 槽位下发一条命令", "inputSchema": {"type": "object", "required": ["slot_id", "command"], "properties": {"slot_id": {"type": "string"}, "command": {"type": "string"}, "subdir": {"type": "string"}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600}}}},
     {"name": "start_pipeline", "description": "发起 Planner/Coder/Reviewer 协同流水线", "inputSchema": {"type": "object", "required": ["requirement", "repo_path"], "properties": {"requirement": {"type": "string"}, "repo_path": {"type": "string"}, "test_command": {"type": "string"}, "target_slots": {"type": "array", "items": {"type": "string"}}, "model": {"type": "string"}, "agent_backend": {"type": "string"}, "planner_mode": {"type": "string", "enum": ["", "external"]}, "reviewer_mode": {"type": "string", "enum": ["", "external"]}, "require_approval": {"type": "boolean"}}}},
     {"name": "get_pipeline_status", "description": "查看流水线、子任务、日志和审查意见", "inputSchema": {"type": "object", "required": ["pipeline_id"], "properties": {"pipeline_id": {"type": "string"}}}},
     {"name": "submit_plan", "description": "由外部 Planner 提交流水线子任务规划", "inputSchema": {"type": "object", "required": ["pipeline_id", "subtasks"], "properties": {"pipeline_id": {"type": "string"}, "subtasks": {"type": "array"}, "planner_slot": {"type": "string"}}}},
@@ -53,11 +55,24 @@ class MCPBridge:
         if name == "list_slots":
             state = self._request("GET", "/api/state")
             return {"slots": state.get("slots", []), "approvals": state.get("approvals", [])}
+        if name == "list_plugins":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id:
+                raise ValueError("slot_id is required")
+            return self._request("GET", f"/api/slots/{quote(slot_id, safe='')}/plugins")
+        if name == "slot_health":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id:
+                raise ValueError("slot_id is required")
+            return self._request("GET", f"/api/slots/{quote(slot_id, safe='')}/health")
         if name == "run_slot_command":
             slot_id = str(arguments.get("slot_id", ""))
             if not slot_id or not str(arguments.get("command", "")).strip():
                 raise ValueError("slot_id and command are required")
-            return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/command", json={"command": str(arguments["command"]), "subdir": str(arguments.get("subdir", ""))})
+            payload = {"command": str(arguments["command"]), "subdir": str(arguments.get("subdir", ""))}
+            if "timeout_seconds" in arguments:
+                payload["timeout_seconds"] = arguments["timeout_seconds"]
+            return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/command", json=payload)
         if name == "start_pipeline":
             payload = {
                 "requirement": str(arguments.get("requirement", "")),

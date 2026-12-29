@@ -89,6 +89,12 @@ class Orchestrator:
             selected_backend = f"cli:{raw_cli}"
         else:
             selected_backend = raw_mode
+        planner_mode_value = str(planner_mode or "").strip().lower()
+        reviewer_mode_value = str(reviewer_mode or "").strip().lower()
+        if not planner_mode_value and any(slot.get("status") != "offline" and str(slot.get("agent_backend", "")).strip().lower() == "external_mcp" for slot in self.find_slots("planner", False)):
+            planner_mode_value = "external"
+        if not reviewer_mode_value and any(slot.get("status") != "offline" and str(slot.get("agent_backend", "")).strip().lower() == "external_mcp" for slot in self.find_slots("reviewer", False)):
+            reviewer_mode_value = "external"
         pipeline = {
             "pipeline_id": pipeline_id,
             "requirement": requirement,
@@ -99,8 +105,8 @@ class Orchestrator:
             "agent_mode": raw_mode,
             "agent_cli": raw_cli,
             "agent_backend": selected_backend,
-            "planner_mode": str(planner_mode or ("external" if str(agent_mode).lower() == "external" else "") ).lower(),
-            "reviewer_mode": str(reviewer_mode or "").lower(),
+            "planner_mode": planner_mode_value or ("external" if str(agent_mode).lower() == "external" else ""),
+            "reviewer_mode": reviewer_mode_value,
             "target_slots": [str(x).strip() for x in (target_slots or []) if str(x).strip()],
             "require_approval": bool(require_approval),
             "status": "planning",

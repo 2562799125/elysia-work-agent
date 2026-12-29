@@ -241,10 +241,12 @@ class HubState:
             raise HTTPException(409, "slot is not online and idle")
         return slot
 
-    async def dispatch_command(self, slot_id: str, command: str, subdir: str = "", operator: str = "operator"):
+    async def dispatch_command(self, slot_id: str, command: str, subdir: str = "", operator: str = "operator", timeout_seconds: int | None = None):
         command = str(command or "").strip()
         if not command:
             raise HTTPException(400, "command is required")
+        if timeout_seconds is not None and (type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600):
+            raise HTTPException(400, "timeout_seconds must be an integer between 1 and 3600")
         task_id = uuid.uuid4().hex
         risk = classify_command_risk(command)
         async with self.lock:
@@ -255,34 +257,40 @@ class HubState:
                     "approval_id": task_id, "subtask_id": task_id, "task_id": task_id,
                     "kind": "command", "status": "pending", "risk": risk, "created_at": time.time(),
                     "slot_id": slot_id, "device_id": device_id, "command": command, "subdir": subdir,
+                    "timeout_seconds": timeout_seconds,
                     "subtask": {"title": command, "files": []},
                     "reason": f"高风险命令 · 设备 {device_id} · 槽位 {slot_id} · 目录 {subdir or '.'}",
                 }
-                self.db.audit("approval_requested", device_id, slot_id, task_id, risk, command, operator)
+                self.db.audit("approval_requested", device_id, slot_id, task_id, risk, json.dumps({"command": command, "timeout_seconds": timeout_seconds}, ensure_ascii=False), operator)
                 self.command_approvals[task_id] = approval
             else:
-                result = await self._send_command(slot, task_id, command, subdir, risk, operator)
+                result = await self._send_command(slot, task_id, command, subdir, risk, operator, timeout_seconds)
         if risk == "high_risk":
             await self.broadcast({"type": "approval_required", "approval": approval})
             return JSONResponse({**approval, "status": "pending_approval"}, status_code=202)
         await self.slot_update(slot)
         return result
 
-    async def _send_command(self, slot, task_id, command, subdir, risk, operator="operator"):
+    async def _send_command(self, slot, task_id, command, subdir, risk, operator="operator", timeout_seconds=None):
         # Caller holds the slot lock through the send.
         slot_id = slot["slot_id"]
         self.db.create_task(slot_id, command, subdir, task_id, status="running")
-        self.db.audit("command_dispatch", slot["device_id"], slot_id, task_id, risk, command, operator)
+        self.db.audit("command_dispatch", slot["device_id"], slot_id, task_id, risk, json.dumps({"command": command, "timeout_seconds": timeout_seconds}, ensure_ascii=False), operator)
         slot.update({"status": "busy", "current_task_id": task_id, "current_stage": "command",
                      "current_command": command, "started_at": time.time()})
         try:
-            await slot["ws"].send_json({"type": "run_task", "task_id": task_id, "kind": "command",
-                                        "subdir": subdir or "", "command": command})
+            message = {"type": "run_task", "task_id": task_id, "kind": "command", "subdir": subdir or "", "command": command}
+            if timeout_seconds is not None:
+                message["timeout_seconds"] = timeout_seconds
+            await slot["ws"].send_json(message)
         except Exception as exc:
             self.db.audit("command_send_failed", slot["device_id"], slot_id, task_id, risk)
             await self.disconnect_worker(slot["ws"], slot_id)
             raise HTTPException(502, "worker send failed") from exc
-        return {"task_id": task_id, "slot_id": slot_id, "command": command, "status": "running"}
+        result = {"task_id": task_id, "slot_id": slot_id, "command": command, "status": "running"}
+        if timeout_seconds is not None:
+            result["timeout_seconds"] = timeout_seconds
+        return result
 
     async def resolve_approval(self, sid, decision, feedback):
         decision = decision.strip().lower()
@@ -303,7 +311,7 @@ class HubState:
                         "resolved_at": time.time()}
                 self.db.audit("command_" + status, item["device_id"], item["slot_id"], sid, item["risk"], feedback)
                 if approved:
-                    await self._send_command(slot, sid, item["command"], item["subdir"], item["risk"])
+                    await self._send_command(slot, sid, item["command"], item["subdir"], item["risk"], timeout_seconds=item.get("timeout_seconds"))
         if not item:
             item = await self.orchestrator.resolve_approval(sid, decision, feedback)
             self.db.audit("pipeline_approval", task_id=sid, detail=decision)
@@ -361,6 +369,9 @@ class HubState:
                     "agent_cli": msg.get("agent_cli", ""),
                     "agent_backends": agent_backends,
                     "agent_plugins": msg.get("agent_plugins") or [],
+                    "worker_version": msg.get("worker_version", ""),
+                    "capabilities": msg.get("capabilities") or [],
+                    "plugin_versions": msg.get("plugin_versions") or {},
                 })
                 self.slots[slot_id] = slot
             await ws.send_json({"type": "registered", "slot_id": slot_id, "server_time": iso_now()})
@@ -842,6 +853,15 @@ async def list_plugins(slot_id: str, request: Request):
     return {"plugins": state.db.list_plugins(slot_id, plugin_operator(request))}
 
 
+@app.get("/api/slots/{slot_id}/health", dependencies=[Depends(require_token)])
+async def slot_health(slot_id: str) -> dict[str, Any]:
+    slot = state.slots.get(slot_id)
+    if not slot:
+        raise HTTPException(404, "slot not found")
+    plugins = state.db.list_plugins(slot_id)
+    return {"device_id": slot.get("device_id", ""), "slot_id": slot_id, "status": slot.get("status", "offline"), "worker_version": slot.get("worker_version", ""), "last_seen": slot.get("last_seen"), "capabilities": slot.get("capabilities") or [], "active_task_id": slot.get("current_task_id"), "plugin_count": len(plugins), "pending_plugin_approvals": sum(1 for plugin in plugins if plugin.get("status") == "pending_approval")}
+
+
 @app.post("/api/slots/{slot_id}/plugins/install", dependencies=[Depends(require_token)])
 async def install_plugin(slot_id: str, request: Request, payload: dict):
     manifest = payload.get("manifest", payload)
@@ -915,12 +935,12 @@ async def api_tasks(limit: int = Query(100, ge=1, le=1000)) -> dict[str, Any]:
 
 @app.post("/api/tasks", dependencies=[Depends(require_token)])
 async def create_manual_task(payload: dict[str, Any], request: Request) -> dict[str, Any]:
-    return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")), request.headers.get("X-Operator", "operator"))
+    return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")), request.headers.get("X-Operator", "operator"), payload.get("timeout_seconds"))
 
 
 @app.post("/api/slots/{slot_id}/command", dependencies=[Depends(require_token)])
 async def slot_command(slot_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
-    return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""), request.headers.get("X-Operator", "operator"))
+    return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""), request.headers.get("X-Operator", "operator"), payload.get("timeout_seconds"))
 
 
 @app.post("/api/slots/{slot_id}/sync", dependencies=[Depends(require_token)])
