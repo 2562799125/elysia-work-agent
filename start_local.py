@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start one local master and four cooperating Worker slots.
+"""Start one local master, two parallel Codex coders, a planner, and a reviewer.
 
 The script intentionally uses subprocesses rather than threads. Each slot has a
 separate process and can be replaced later by a worker running on another
@@ -57,6 +57,7 @@ def main() -> int:
 
     slots = [
         ("mac-codex", "coder", "cli:codex"),
+        ("mac-codex-2", "coder", "cli:codex"),
         ("mac-gemini", "planner", "api"),
         ("mac-antigravity", "reviewer", "api"),
     ]
