@@ -9,6 +9,7 @@ import secrets
 import json
 import math
 import os
+import sys
 import time
 import uuid
 from collections import deque
@@ -1253,6 +1254,102 @@ def _mcp_config_or_404(name: str) -> dict[str, Any]:
     if not config:
         raise HTTPException(404, "MCP server not found")
     return config
+
+
+LOCAL_APPS = {"antigravity": "Antigravity", "codex": "Codex", "gemini": "Gemini"}
+
+
+@app.post("/api/local/open-app", dependencies=[Depends(require_token)])
+async def local_open_app(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    app_id = payload.get("app")
+    if not isinstance(app_id, str) or app_id not in LOCAL_APPS:
+        raise HTTPException(400, "不支持的应用")
+    if sys.platform != "darwin":
+        raise HTTPException(501, "仅支持在 macOS 主控机上打开软件")
+    state.db.audit("local_open_app", detail=app_id, operator=plugin_operator(request))
+    try:
+        process = await asyncio.create_subprocess_exec("open", "-a", LOCAL_APPS[app_id])
+        code = await process.wait()
+    except OSError:
+        raise HTTPException(502, "无法启动 macOS open") from None
+    if code:
+        raise HTTPException(502, "打开失败，请检查主控机是否已安装该软件")
+    return {"ok": True, "app": app_id}
+
+
+def _codex_tool_data(reply: dict[str, Any]) -> dict[str, Any]:
+    result = reply.get("result", reply)
+    if reply.get("error") or not isinstance(result, dict) or result.get("isError"):
+        raise ValueError("MCP tool failed")
+    data = result.get("structuredContent") or result
+    if data is result and "content" in result:
+        data = json.loads(next(item["text"] for item in result["content"] if item.get("type") == "text"))
+    if not isinstance(data, dict) or not data or data.get("error"):
+        raise ValueError("Invalid status")
+    return data
+
+
+def _codex_public_fields(data: dict[str, Any], config: dict[str, Any]) -> dict[str, str]:
+    # Never forward tool envelopes, logs, environment or arbitrary nested values.
+    secrets = _mcp_secrets(config)
+    secrets.extend(str(v) for k, v in config.items() if re.search("token|secret|key|password", k, re.I))
+    secrets.extend(v.split()[-1] for v in secrets.copy() if len(v.split()) > 1)
+    fields = {}
+    for key in ("version", "active_job_id", "job_id", "state", "status", "summary", "message"):
+        value = data.get(key)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            text = _mcp_redact(str(value), secrets)
+            if re.search(r"(?i)bearer\s|authorization|token|api[_-]?key|password|secret|sk-[\w-]{12,}", text):
+                text = "[REDACTED]"
+            fields[key] = text[:500]
+    return fields
+
+
+@app.get("/api/mcp/codex-pc/status", dependencies=[Depends(require_token)])
+async def codex_pc_status() -> dict[str, Any]:
+    config = _mcp_config_or_404("codex-pc")
+    status = {"server": "codex-pc", "version": None, "active_job_id": None, "raw_status": {}}
+
+    async def probe():
+        initialized, session = await _mcp_http_request(config, "initialize", {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"},
+        })
+        if initialized.get("error"):
+            raise ValueError("MCP initialization failed")
+        server_info = initialized.get("result", {}).get("serverInfo", {})
+        await _mcp_http_request(config, "notifications/initialized", {}, session)
+
+        async def call(name, arguments):
+            reply, _ = await _mcp_http_request(config, "tools/call", {"name": name, "arguments": arguments}, session)
+            return _codex_tool_data(reply)
+
+        workspace = await call("workspace_info", {})
+        job = workspace.get("active_job_id")
+        fields = _codex_public_fields(workspace, config)
+        status.update(version=fields.get("version") or _codex_public_fields(server_info, config).get("version"),
+                      active_job_id=fields.get("active_job_id"), raw_status=fields)
+        if job:
+            task = await call("task_status", {"job_id": job})
+            fields = _codex_public_fields(task, config)
+            status["raw_status"] = fields
+        phase = (fields.get("state") or fields.get("status") or "").strip().lower()
+        phase = {"done": "completed", "success": "completed", "succeeded": "completed",
+                 "error": "failed", "cancelled": "failed", "timeout": "stalled",
+                 "queued": "running", "pending": "running", "busy": "running"}.get(phase, phase)
+        if phase not in {"idle", "running", "completed", "failed", "stalled", "unavailable"}:
+            phase = "unavailable" if job else "idle"
+        status.update(state=phase, summary=fields.get("summary") or fields.get("message") or phase)
+
+    try:
+        await asyncio.wait_for(probe(), timeout=10)
+    except Exception as exc:
+        # HTTP transport converts upstream timeouts to 504. Keep exception text private.
+        if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)) or getattr(exc, "status_code", None) == 504:
+            status.update(state="stalled", summary="状态查询超时")
+        else:
+            status.update(state="unavailable", summary="无法获取 codex-pc 状态")
+    return {**status, "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/mcp/servers/{name}/tools", dependencies=[Depends(require_token)])
