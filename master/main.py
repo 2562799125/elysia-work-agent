@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import re
 import secrets
 import json
@@ -17,7 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -112,7 +113,16 @@ def _mcp_servers_config() -> dict[str, dict[str, Any]]:
     except (OSError, ValueError, TypeError):
         return {}
     servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
-    return {str(name): value for name, value in servers.items() if isinstance(value, dict)} if isinstance(servers, dict) else {}
+    if not isinstance(servers, dict):
+        return {}
+    bindings = data.get("slot_bindings")
+    result = {}
+    for name, config in servers.items():
+        if isinstance(config, dict):
+            if isinstance(bindings, dict) and name in bindings:
+                config.setdefault("slot_bindings", bindings[name])
+            result[name] = config
+    return result
 
 
 def _mcp_transport(config: dict[str, Any]) -> str:
@@ -151,6 +161,14 @@ def _mcp_secrets(config: dict[str, Any]) -> list[str]:
         mapping = config.get(key)
         if isinstance(mapping, dict):
             values.extend(str(value) for value in mapping.values() if value)
+    try:
+        url = urlsplit(str(config.get("serverUrl") or config.get("url") or ""))
+        values.extend(v for _, v in parse_qsl(url.query) if v)
+        if url.password:
+            values.extend([url.password, unquote(url.password)])
+    except ValueError:
+        pass
+    values.extend(v.split()[-1] for v in values.copy() if len(v.split()) > 1)
     return values
 
 
@@ -206,10 +224,10 @@ async def _mcp_http_request(config: dict[str, Any], method: str, params: dict[st
             response = await client.post(url, headers=headers, json={"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": method, "params": params or {}})
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "MCP upstream timed out") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(502, "MCP upstream unavailable") from exc
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        raise HTTPException(502, "MCP upstream unavailable") from None
     if response.status_code >= 400:
-        raise HTTPException(502, "MCP upstream returned an error")
+        raise HTTPException(502, {"upstream_status": response.status_code})
     return _mcp_jsonrpc_payload(response), response.headers.get("Mcp-Session-Id") or response.headers.get("mcp-session-id") or session_id
 
 
@@ -244,6 +262,116 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _hostname(value: Any) -> str:
+    value = str(value or "").strip()
+    try:
+        return urlsplit(value if "://" in value else "//" + value).hostname or ""
+    except ValueError:
+        return ""
+
+
+# Legacy deployments predate explicit bindings. Never apply this default to
+# a public endpoint or override an explicit (even empty) binding.
+_LEGACY_BINDINGS = {"codex-pc": "win-coder-2"}
+_mcp_health: dict[str, tuple[str, str]] = {}
+
+
+def _config_id(config: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def _matches_slot(name: str, config: dict[str, Any], slot: dict[str, Any]) -> bool:
+    host = _hostname(config.get("serverUrl") or config.get("url"))
+    if not host or _mcp_transport(config) != "http":
+        return False
+    sid = slot.get("slot_id")
+    try:
+        overrides = json.loads(os.getenv("MCP_SLOT_BINDINGS", "{}"))
+    except ValueError:
+        return False
+    bindings = overrides.get(name, config.get("slot_bindings")) if isinstance(overrides, dict) else None
+    if bindings is not None:
+        return sid in bindings if isinstance(bindings, list) else sid == bindings
+    if host in {_hostname(slot.get(k)) for k in ("host_name", "hostname", "host", "url", "ip", "peer_host")}:
+        return True
+    try:
+        return bool(sid and sid == _LEGACY_BINDINGS.get(name)
+                    and ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10"))
+    except ValueError:
+        return False
+
+
+def effective_backends(slot: dict[str, Any], providers=None) -> list[dict[str, Any]]:
+    """Use only this Worker's declarations. Old id/label rows remain selectable."""
+    rows = {}
+    for item in slot.get("agent_backends") or []:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("id", "")).lower()
+        if not key.startswith("cli:"):
+            continue
+        installed = item.get("installed", True)
+        auth = item.get("auth_ok")
+        ready = bool(installed and auth is not False and item.get("available", True))
+        reason = "未安装" if not installed else "缺认证" if auth is False else "不可用"
+        rows[key] = dict(item, id=key, kind="cli", installed=installed, available=ready,
+                         status_reason="" if ready else item.get("status_reason") or reason)
+    role = slot.get("role", "general")
+    providers = state.pool.status() if providers is None else providers
+    ready = any(p.get("available") and p.get("enabled", True)
+                and (role == "general" or p.get("role_scope", "all") in ("", "*", "all", role))
+                for p in providers)
+    rows["api"] = dict(id="api", label="API 号卡池", kind="api", available=ready,
+                       status_reason="" if ready else "无可用号卡")
+    if role in {"planner", "reviewer"}:
+        rows["external_mcp"] = dict(id="external_mcp", label="外部 MCP 接管", kind="external",
+                                    available=True, status_reason="")
+    for name, config in _mcp_servers_config().items():
+        if not _matches_slot(name, config, slot):
+            continue
+        fingerprint, reason = _mcp_health.get(name, ("", ""))
+        if fingerprint != _config_id(config):
+            reason = ""
+        if config.get("disabled") or config.get("enabled") is False:
+            reason = "服务已禁用"
+        key = "mcp:" + name
+        rows[key] = dict(id=key, label=f"{name} (MCP · 仅询问/状态)", kind="mcp",
+                         available=not reason, status_reason=reason)
+    priority = {"mcp": 0, "cli": 2, "api": 3}
+    best = min((r for r in rows.values() if r["available"] and r["kind"] in priority),
+               key=lambda r: 1 if r["id"] == "cli:codex" else priority[r["kind"]], default=None)
+    for row in rows.values():
+        row["recommended"] = row is best
+    return list(rows.values())
+
+
+def _requested_backend(payload: dict[str, Any]) -> str:
+    key = str(payload.get("agent_backend") or payload.get("backend") or payload.get("agent_mode") or "").strip()
+    if key.startswith("mcp:"):
+        return key
+    key = key.lower()
+    if key == "cli":
+        return "cli:" + str(payload.get("agent_cli") or "aider").strip().lower()
+    return "api" if key == "internal" else key
+
+
+def _require_backend(slot, key, kinds):
+    row = next((r for r in effective_backends(slot) if r["id"] == key), None)
+    if not row or row["kind"] not in kinds:
+        raise HTTPException(400, "invalid agent backend")
+    if not row["available"]:
+        raise HTTPException(400, row["status_reason"])
+
+
+class HubOrchestrator(Orchestrator):
+    @staticmethod
+    def _slot_supports_backend(slot, requested):
+        # Filter before the scheduler picks the first idle candidate.
+        key = _requested_backend({"agent_backend": requested}) or _requested_backend(slot) or slot.get("default_backend", "")
+        return not key or any(r["id"] == key and r["available"] and r["kind"] in {"api", "cli"}
+                   for r in slot["effective_backends"])
+
+
 class HubState:
     def __init__(self) -> None:
         self.db = Database(DB_PATH)
@@ -255,10 +383,13 @@ class HubState:
         self.dashboard_clients: set[WebSocket] = set()
         self.command_approvals: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
-        self.orchestrator = Orchestrator(self.db, self.find_slots, self.dispatch_agent_task, self.broadcast)
+        self.orchestrator = HubOrchestrator(self.db, self.find_slots, self.dispatch_agent_task, self.broadcast)
 
     def public_slot(self, slot: dict[str, Any]) -> dict[str, Any]:
-        public = {k: v for k, v in slot.items() if k not in {"ws", "logs"}}
+        public = {k: v for k, v in slot.items() if k not in {"ws", "logs", "peer_host"}}
+        rows = effective_backends(slot, self.pool.status())
+        public["effective_backends"] = rows
+        public["recommended_backend"] = next((r["id"] for r in rows if r["recommended"]), None)
         if slot.get("logs"):
             public["logs"] = list(slot["logs"])[-200:]
         return public
@@ -306,6 +437,12 @@ class HubState:
             slot = self.slots.get(slot_id)
             if not slot or slot.get("status") != "idle" or not slot.get("ws"):
                 return False
+            backend = _requested_backend(payload) or _requested_backend(slot) or slot.get("default_backend", "")
+            try:
+                if backend:
+                    _require_backend(slot, backend, {"api", "cli"})
+            except HTTPException:
+                return False
             slot.update({
                 "status": "busy",
                 "current_task_id": task_id,
@@ -314,10 +451,9 @@ class HubState:
                 "started_at": time.time(),
             })
             effective_payload = dict(payload)
-            if not effective_payload.get("agent_backend") and not effective_payload.get("agent_mode"):
-                effective_payload["agent_backend"] = slot.get("agent_backend", "")
-                effective_payload["agent_mode"] = slot.get("agent_mode", "")
-                effective_payload["agent_cli"] = slot.get("agent_cli", "")
+            effective_payload.update(agent_backend=backend,
+                                     agent_mode="cli" if backend.startswith("cli:") else backend,
+                                     agent_cli=backend[4:] if backend.startswith("cli:") else "")
             try:
                 await slot["ws"].send_text(json.dumps({
                     "type": "run_task",
@@ -467,10 +603,12 @@ class HubState:
                     except Exception:
                         pass
                 slot = old or {"slot_id": slot_id, "logs": deque(maxlen=1000)}
-                agent_backends = msg.get("agent_backends") or available_agent_backends()
+                agent_backends = msg.get("agent_backends") or []
+                default_backend = backend_from_worker_registration(msg, agent_backends)
                 slot.update({
                     "slot_id": slot_id,
                     "device_id": device_id,
+                    "peer_host": getattr(getattr(ws, "client", None), "host", ""),
                     "host_name": msg.get("host_name", msg.get("hostname", "")),
                     "role": role,
                     "workspace": msg.get("workspace", ""),
@@ -481,7 +619,8 @@ class HubState:
                     "connected_at": iso_now(),
                     "last_seen": time.time(),
                     "ws": ws,
-                    "agent_backend": backend_from_worker_registration(msg, agent_backends),
+                    "agent_backend": default_backend,
+                    "default_backend": default_backend,
                     "agent_mode": msg.get("agent_mode", ""),
                     "agent_cli": msg.get("agent_cli", ""),
                     "agent_backends": agent_backends,
@@ -719,6 +858,8 @@ def require_provider(provider_id: str) -> dict[str, Any]:
 
 async def providers_updated() -> None:
     await state.broadcast({"type": "providers_updated", "providers": state.pool.status()})
+    for slot in list(state.slots.values()):
+        await state.slot_update(slot)
 
 
 @app.get("/api/providers", dependencies=[Depends(require_token)])
@@ -1308,7 +1449,7 @@ def _codex_public_fields(data: dict[str, Any], config: dict[str, Any]) -> dict[s
 @app.get("/api/mcp/codex-pc/status", dependencies=[Depends(require_token)])
 async def codex_pc_status() -> dict[str, Any]:
     config = _mcp_config_or_404("codex-pc")
-    status = {"server": "codex-pc", "version": None, "active_job_id": None, "raw_status": {}}
+    status = {"server": "codex-pc", "http_status": None, "version": None, "active_job_id": None, "raw_status": {}}
 
     async def probe():
         initialized, session = await _mcp_http_request(config, "initialize", {
@@ -1344,11 +1485,28 @@ async def codex_pc_status() -> dict[str, Any]:
     try:
         await asyncio.wait_for(probe(), timeout=10)
     except Exception as exc:
-        # HTTP transport converts upstream timeouts to 504. Keep exception text private.
-        if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)) or getattr(exc, "status_code", None) == 504:
+        detail = getattr(exc, "detail", None)
+        code = detail.get("upstream_status") if isinstance(detail, dict) else None
+        if code is None and getattr(exc, "status_code", None) in (401, 403):
+            code = exc.status_code
+        status["http_status"] = code
+        if code == 401:
+            status.update(state="unauthorized", summary="HTTP 401 · 未授权（请检查配置）")
+        elif code == 403:
+            status.update(state="forbidden", summary="HTTP 403 · 凭据可能已失效，请验证最新配置")
+        elif isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)) or code in (408, 504) or getattr(exc, "status_code", None) == 504:
             status.update(state="stalled", summary="状态查询超时")
         else:
-            status.update(state="unavailable", summary="无法获取 codex-pc 状态")
+            status.update(state="unavailable", summary=f"HTTP {code} · 服务不可用" if code else "无法获取 codex-pc 状态")
+    else:
+        status["http_status"] = 200
+    reason = status["summary"] if status["state"] in {"unauthorized", "forbidden", "stalled", "unavailable"} else ""
+    health = (_config_id(config), reason)
+    if _mcp_health.get("codex-pc") != health:
+        _mcp_health["codex-pc"] = health
+        for slot in list(state.slots.values()):
+            if _matches_slot("codex-pc", config, slot):
+                await state.slot_update(slot)
     return {**status, "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -1423,11 +1581,16 @@ async def slot_ask(slot_id: str, payload: dict[str, Any], request: Request) -> d
     task_id = uuid.uuid4().hex
     async with state.lock:
         slot = state.idle_slot(slot_id)
-        backend = str(slot.get("agent_backend") or "")
-        agent_mode = str(slot.get("agent_mode") or "")
-        agent_cli = str(slot.get("agent_cli") or "")
-        if not backend and agent_mode == "cli" and agent_cli:
-            backend = f"cli:{agent_cli}"
+        backend = _requested_backend(payload) or _requested_backend(slot) or slot.get("default_backend", "")
+        if backend:
+            _require_backend(slot, backend, {"api", "cli", "mcp"})
+        agent_mode = "cli" if backend.startswith("cli:") else backend
+        agent_cli = backend[4:] if agent_mode == "cli" else ""
+        if backend.startswith("mcp:"):
+            name = backend[4:]
+            config = _mcp_config_or_404(name)
+            if not _matches_slot(name, config, slot):
+                raise HTTPException(400, "MCP binding changed")
         state.db.create_task(slot_id, f"[agent] {prompt[:160]}", subdir, task_id, status="running")
         state.db.audit("agent_ask_dispatch", slot["device_id"], slot_id, task_id, "normal", prompt[:300], operator)
         slot.update({
@@ -1437,31 +1600,30 @@ async def slot_ask(slot_id: str, payload: dict[str, Any], request: Request) -> d
             "current_command": prompt[:160],
             "started_at": time.time(),
         })
-        if backend == "mcp:codex-pc":
-            config = _mcp_servers_config().get("codex-pc")
-            if not config or _mcp_transport(config) != "http":
-                raise HTTPException(400, "codex-pc MCP server is not configured")
-            async def _run_codex_pc_ask():
+        if backend.startswith("mcp:"):
+            async def _run_mcp_ask():
                 reply_text = ""
                 try:
-                    await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": f"正在通过 codex-pc MCP 询问 Windows 2 号：{prompt}"})
+                    await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": f"正在通过 {name} MCP 询问 {slot_id}：{prompt}"})
                     _, session = await _mcp_http_request(config, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}})
                     await _mcp_http_request(config, "notifications/initialized", {}, session)
                     args: dict[str, Any] = {"question": prompt}
                     if subdir:
                         args["project"] = subdir
                     res, _ = await _mcp_http_request(config, "tools/call", {"name": "ask_codex", "arguments": args}, session)
+                    if res.get("error") or res.get("result", {}).get("isError"):
+                        raise ValueError("MCP tool failed")
                     items = ((res or {}).get("result") or {}).get("content") or []
-                    reply_text = str(_mcp_redact("\n".join(str(x.get("text", "")) for x in items if isinstance(x, dict)).strip(), _mcp_secrets(config))) or "codex-pc 已完成，无文本返回。"
-                    state.db.update_task(task_id, "succeeded", 0, reply_text[:4000])
-                except Exception as exc:
-                    reply_text = f"codex-pc 调用失败：{exc}"
-                    state.db.update_task(task_id, "failed", 1, reply_text[:4000])
+                    reply_text = str(_mcp_redact("\n".join(str(x.get("text", "")) for x in items if isinstance(x, dict)).strip(), _mcp_secrets(config))) or "MCP 已完成，无文本返回。"
+                    state.db.update_task(task_id, status="succeeded", exit_code=0, result=reply_text[:4000])
+                except Exception:
+                    reply_text = "MCP 调用失败，请检查服务配置和工具支持"
+                    state.db.update_task(task_id, status="failed", exit_code=1, error=reply_text)
                 await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": reply_text[:4000]})
                 slot.update({"status": "idle", "current_task_id": None, "current_stage": "", "current_command": ""})
-                await state.broadcast({"type": "task_done", "slot_id": slot_id, "task_id": task_id, "slot": state._public_slot(slot)})
-            asyncio.create_task(_run_codex_pc_ask())
-            return {"task_id": task_id, "slot_id": slot_id, "status": "running", "kind": "mcp:codex-pc"}
+                await state.broadcast({"type": "task_done", "slot_id": slot_id, "task_id": task_id, "slot": state.public_slot(slot)})
+            asyncio.create_task(_run_mcp_ask())
+            return {"task_id": task_id, "slot_id": slot_id, "status": "running", "kind": backend}
         message = {
             "type": "run_task",
             "task_id": task_id,
@@ -1508,19 +1670,9 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     slot = state.slots.get(slot_id)
     if not slot:
         raise HTTPException(404, "slot not found")
-    requested = str(payload.get("agent_backend") or payload.get("backend") or payload.get("agent_mode") or "").strip()
-    cli = str(payload.get("agent_cli") or "").strip()
-    if requested.lower() == "cli" and cli:
-        requested = f"cli:{cli}"
-    allowed = set(backend_catalog(slot))
-    if str(slot.get("role", "")).lower() in {"planner", "reviewer"}:
-        allowed.add("external_mcp")
-    if slot_id == "win-coder-2":
-        allowed.add("mcp:codex-pc")
-    backend = requested.lower() if requested.lower() in allowed else canonical_backend(requested, cli)
-    aliases = {"api", "internal", "cli"}
-    if requested and requested.lower() not in aliases and requested.lower() not in allowed:
-        raise HTTPException(400, "invalid agent backend")
+    backend = _requested_backend(payload)
+    if backend:
+        _require_backend(slot, backend, {"api", "cli", "external", "mcp"})
     slot["agent_backend"] = backend
     slot["agent_mode"] = "cli" if backend.startswith("cli:") else backend
     slot["agent_cli"] = backend.split(":", 1)[1] if backend.startswith("cli:") else ""

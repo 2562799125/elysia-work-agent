@@ -26,12 +26,12 @@ except ImportError:  # pragma: no cover
 
 try:
     from .agent_runner import (
-        AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend,
+        AgentRunner, WorkspaceSecurityError, probe_backends, canonical_backend,
         installed_agent_plugins, reload_agent_plugins,
     )
 except ImportError:
     from agent_runner import (
-        AgentRunner, WorkspaceSecurityError, available_agent_backends, canonical_backend,
+        AgentRunner, WorkspaceSecurityError, probe_backends, canonical_backend,
         installed_agent_plugins, reload_agent_plugins,
     )
 
@@ -102,7 +102,7 @@ class WorkerClient:
             "agent_backend": self.agent_backend,
             "agent_mode": "cli" if self.agent_backend.startswith("cli:") else self.agent_backend,
             "agent_cli": self.agent_backend.split(":", 1)[1] if self.agent_backend.startswith("cli:") else "",
-            "agent_backends": available_agent_backends(),
+            "agent_backends": probe_backends(),
             "agent_plugins": plugins,
         }
 
@@ -189,8 +189,14 @@ class WorkerClient:
         agent_mode = str(message.get("agent_mode") or (payload or {}).get("agent_mode") or "").strip() or None
         agent_cli = str(message.get("agent_cli") or (payload or {}).get("agent_cli") or "").strip() or None
         backend = agent_backend or agent_mode or self.agent_backend
-        if agent_mode == "cli" and agent_cli:
+        if backend == "cli" and agent_cli:
             backend = f"cli:{agent_cli}"
+        backend = canonical_backend(backend, agent_cli)
+        row = next((item for item in probe_backends() if item["id"] == backend), None)
+        if not row or not row["available"]:
+            return 127, "failed", {"status": "failed", "output": row["status_reason"] if row else "未知后端"}
+        # The adapter owns the executable. A plugin id need not match its binary.
+        agent_cli = None
         isolation_id = None
         if role.lower() == "coder" and isinstance(payload, dict):
             isolation_id = f"{payload.get('pipeline_id', 'pipeline')}-{(payload.get('subtask') or {}).get('subtask_id', task_id)}"

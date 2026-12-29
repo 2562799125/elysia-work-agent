@@ -112,6 +112,27 @@ def available_agent_backends() -> list[dict[str, str]]:
             *({"id": key, "label": value.label} for key, value in AGENT_ADAPTERS.items())]
 
 
+def probe_backends() -> list[dict[str, Any]]:
+    """Report local capabilities without running commands or opening credentials."""
+    rows = []
+    for item in available_agent_backends():
+        key = item["id"]
+        adapter = AGENT_ADAPTERS.get(key)
+        executable = adapter.executable if adapter else ""
+        installed = bool(shutil.which(executable)) if adapter else True
+        auth = None
+        if key == "cli:codex":
+            root = Path.home() / ".codex"
+            auth = ("OPENAI_API_KEY" in os.environ or (root / "auth.json").is_file()
+                    or (root / "config.toml").is_file())
+        available = installed and auth is not False
+        reason = "未安装" if not installed else "缺认证" if auth is False else ""
+        rows.append(dict(item, kind="cli" if adapter else "api", executable=executable,
+                         installed=installed, available=available, auth_ok=auth,
+                         status_reason=reason, recommended=key == "cli:codex" and available))
+    return rows
+
+
 def canonical_backend(value: str | None, cli: str | None = None) -> str:
     raw = str(value or "").strip().lower()
     if raw in {"", "internal", "api"}:
@@ -119,9 +140,9 @@ def canonical_backend(value: str | None, cli: str | None = None) -> str:
     if raw == "cli":
         name = Path(str(cli or "aider")).stem.lower()
         candidate = f"cli:{name}"
-        return candidate if candidate in AGENT_ADAPTERS else "cli:aider"
+        return candidate
     if raw.startswith("cli:"):
-        return raw if raw in AGENT_ADAPTERS else "cli:aider"
+        return raw
     return raw if raw in AGENT_ADAPTERS else "api"
 
 
@@ -526,18 +547,8 @@ class AgentRunner:
     ) -> dict[str, Any]:
         self._cancelled.discard(task_id)
         backend_id = canonical_backend(backend or self.backend, cli or self.cli)
-        if backend_id == "cli:codex" and shutil.which("codex") is None:
-            await self._emit(callback, "stderr", "未检测到 Codex CLI，正在尝试通过 npm 自动安装 @openai/codex ...")
-            if shutil.which("npm") is None:
-                msg = "未检测到 Codex CLI，且当前电脑未安装 npm（请先安装 Node.js）"
-                await self._emit(callback, "stderr", msg)
-                return {"status": "failed", "exit_code": 127, "role": role, "workdir": str(cwd), "output": msg}
-            install_code = await self._run_process("npm install -g @openai/codex", cwd, callback, task_id, validate=False)
-            if install_code != 0 or shutil.which("codex") is None:
-                msg = f"自动安装 Codex CLI 失败（exit={install_code}），请检查网络或 Node.js 环境"
-                await self._emit(callback, "stderr", msg)
-                return {"status": "failed", "exit_code": install_code or 1, "role": role, "workdir": str(cwd), "output": msg}
-            await self._emit(callback, "stdout", "Codex CLI 自动安装完成，继续执行任务。")
+        if backend_id not in AGENT_ADAPTERS:
+            return {"status": "failed", "exit_code": 127, "output": "未注册的 CLI 后端"}
         command = self._build_cli_command(prompt, test_command, backend=backend, cli=cli)
         captured: list[str] = []
 
