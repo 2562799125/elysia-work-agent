@@ -94,6 +94,7 @@ if not _db_path.is_absolute():
 DB_PATH = str(_db_path.resolve())
 API_KEYS = [x.strip() for x in os.getenv("API_KEYS", os.getenv("DEEPSEEK_KEYS", "")).split(",") if x.strip()]
 API_BASE_URL = os.getenv("API_BASE_URL", os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")).rstrip("/")
+ALLOWED_CHAT_BRAINS = {"codex", "gemini", "antigravity"}
 
 
 def iso_now() -> str:
@@ -703,6 +704,82 @@ async def post_pipeline_message(pipeline_id: str, payload: dict[str, Any], reque
     }
     await state.broadcast({"type": "pipeline_message", "message": message})
     return {"message": message}
+
+
+def _chat_or_404(chat_id: str) -> dict[str, Any]:
+    chat = state.db.get_master_chat(chat_id)
+    if not chat:
+        raise HTTPException(404, "chat not found")
+    return chat
+
+
+@app.get("/api/chats", dependencies=[Depends(require_token)])
+async def list_master_chats() -> dict[str, Any]:
+    return {"chats": state.db.list_master_chats()}
+
+
+@app.post("/api/chats", dependencies=[Depends(require_token)])
+async def create_master_chat(payload: dict[str, Any]) -> dict[str, Any]:
+    brain = str(payload.get("brain") or "").strip().lower()
+    if brain not in ALLOWED_CHAT_BRAINS:
+        raise HTTPException(400, "brain must be one of codex, gemini, antigravity")
+    return {"chat": state.db.create_master_chat(brain, payload.get("title"))}
+
+
+@app.get("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
+async def get_master_chat(chat_id: str) -> dict[str, Any]:
+    return {"chat": _chat_or_404(chat_id)}
+
+
+@app.post("/api/chats/{chat_id}/messages", dependencies=[Depends(require_token)])
+async def post_master_chat_message(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    chat = _chat_or_404(chat_id)
+    content = str(payload.get("content") or "").strip()
+    if not content:
+        raise HTTPException(400, "content is required")
+    role = str(payload.get("role") or "user").strip() or "user"
+    message = state.db.add_master_chat_message(chat_id, role, content, chat["brain"])
+    external = payload.get("external_session_id")
+    if external is not None:
+        state.db.update_master_chat_session(chat_id, str(external))
+    state.db.audit("master_chat_message", task_id=chat_id,
+                   detail=json.dumps({"role": role, "brain": chat["brain"]}, ensure_ascii=False),
+                   operator=request.headers.get("X-Operator", "operator"))
+    response: dict[str, Any] = {"message": message, "chat": state.db.get_master_chat(chat_id, include_messages=False)}
+    if chat["brain"] == "antigravity":
+        response["status"] = "waiting_bridge"
+        response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
+    return response
+
+
+@app.post("/api/chats/{chat_id}/dispatch", dependencies=[Depends(require_token)])
+async def dispatch_master_chat(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    chat = _chat_or_404(chat_id)
+    repo_path = str(payload.get("repo_path") or "").strip()
+    if not repo_path:
+        raise HTTPException(400, "repo_path is required")
+    messages = chat.get("messages") or []
+    context = "\n\n".join(f"{m['role']}: {m['content']}" for m in messages)
+    requirement = str(payload.get("requirement") or context or chat.get("title") or "").strip()
+    if not requirement:
+        raise HTTPException(400, "requirement is required")
+    target_slot = str(payload.get("target_slot") or payload.get("coder_slot_id") or "").strip()
+    target_slots = [target_slot] if target_slot else []
+    try:
+        result = await state.orchestrator.start_pipeline(
+            requirement, repo_path, str(payload.get("test_command") or "pytest"),
+            target_slots=target_slots,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    pipeline_id = result.get("pipeline_id", "")
+    system_message = state.db.add_master_chat_message(
+        chat_id, "system", f"已派发流水线 {pipeline_id} 到 {target_slot or '在线 Coder 槽位'}", chat["brain"])
+    state.db.audit("master_chat_dispatch", task_id=pipeline_id,
+                   detail=json.dumps({"chat_id": chat_id, "repo_path": repo_path, "target_slot": target_slot}, ensure_ascii=False),
+                   operator=request.headers.get("X-Operator", "operator"))
+    return {"pipeline": result, "pipeline_id": pipeline_id, "message": system_message,
+            "chat": state.db.get_master_chat(chat_id)}
 
 
 

@@ -119,6 +119,15 @@ class Database:
                     updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_providers_enabled_priority ON providers(enabled, priority, name);
+                CREATE TABLE IF NOT EXISTS master_chats (
+                    chat_id TEXT PRIMARY KEY, title TEXT NOT NULL, brain TEXT NOT NULL,
+                    external_session_id TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS master_chat_messages (
+                    id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES master_chats(chat_id) ON DELETE CASCADE,
+                    role TEXT NOT NULL, brain TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_master_chat_messages ON master_chat_messages(chat_id, id);
                 """
             )
             conn.execute("BEGIN IMMEDIATE")
@@ -281,6 +290,46 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail,operator)
                             VALUES(?,?,?,?,?,?,?,?)""", (time.time(), event, device_id, slot_id, task_id, risk, detail, operator or 'operator'))
+
+    # ----- Unified master chat persistence -----
+    def create_master_chat(self, brain: str, title: str | None = None, chat_id: str | None = None) -> dict[str, Any]:
+        chat_id = chat_id or uuid.uuid4().hex
+        now = time.time()
+        title = str(title or "新对话").strip() or "新对话"
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO master_chats(chat_id,title,brain,external_session_id,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                         (chat_id, title, str(brain), "", now, now))
+        return self.get_master_chat(chat_id, include_messages=False)
+
+    def list_master_chats(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM master_chats ORDER BY updated_at DESC LIMIT ?", (max(1, min(int(limit), 1000)),))]
+
+    def get_master_chat(self, chat_id: str, include_messages: bool = True) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM master_chats WHERE chat_id=?", (str(chat_id),)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            if include_messages:
+                item["messages"] = [dict(msg) for msg in conn.execute("SELECT * FROM master_chat_messages WHERE chat_id=? ORDER BY id", (str(chat_id),))]
+            return item
+
+    def add_master_chat_message(self, chat_id: str, role: str, content: str, brain: str = "") -> dict[str, Any]:
+        content = str(content or "").strip()
+        if not content:
+            raise ValueError("content is required")
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("INSERT INTO master_chat_messages(chat_id,role,brain,content,created_at) VALUES(?,?,?,?,?) RETURNING *",
+                               (str(chat_id), str(role or "user"), str(brain or ""), content, now)).fetchone()
+            conn.execute("UPDATE master_chats SET updated_at=? WHERE chat_id=?", (now, str(chat_id)))
+            return dict(row)
+
+    def update_master_chat_session(self, chat_id: str, external_session_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE master_chats SET external_session_id=?, updated_at=? WHERE chat_id=?", (str(external_session_id or ""), time.time(), str(chat_id)))
+        return self.get_master_chat(chat_id, include_messages=False)
 
     def list_audit(self, device_id=None, slot_id=None, task_id=None, limit=100):
         filters = {"device_id": device_id, "slot_id": slot_id, "task_id": task_id}
