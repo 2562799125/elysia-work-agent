@@ -355,8 +355,33 @@ def _requested_backend(payload: dict[str, Any]) -> str:
     return "api" if key == "internal" else key
 
 
-def _require_backend(slot, key, kinds):
-    row = next((r for r in effective_backends(slot) if r["id"] == key), None)
+def _set_backend(slot, backend):
+    slot["agent_backend"] = backend
+    slot["agent_mode"] = "cli" if backend.startswith("cli:") else backend
+    slot["agent_cli"] = backend[4:] if backend.startswith("cli:") else ""
+
+
+def _recommended_backend(rows):
+    return next((row["id"] for row in rows if row["recommended"]), None)
+
+
+def _dispatch_backend(slot, payload, kinds):
+    rows = effective_backends(slot)
+    backend = _requested_backend(payload)
+    if not backend:
+        selected = _requested_backend(slot)
+        # A raw Worker registration has no separate default yet. Validate its
+        # declared selection before allowing dispatch through that slot.
+        if selected and "default_backend" not in slot and not slot.get("manual_backend"):
+            _require_backend(rows, selected, kinds)
+        backend = selected if slot.get("manual_backend") else _recommended_backend(rows) or slot.get("default_backend", selected)
+    if backend:
+        _require_backend(rows, backend, kinds)
+    return backend
+
+
+def _require_backend(rows, key, kinds):
+    row = next((r for r in rows if r["id"] == key), None)
     if not row or row["kind"] not in kinds:
         raise HTTPException(400, "invalid agent backend")
     if not row["available"]:
@@ -389,7 +414,9 @@ class HubState:
         public = {k: v for k, v in slot.items() if k not in {"ws", "logs", "peer_host"}}
         rows = effective_backends(slot, self.pool.status())
         public["effective_backends"] = rows
-        public["recommended_backend"] = next((r["id"] for r in rows if r["recommended"]), None)
+        public["recommended_backend"] = _recommended_backend(rows)
+        if not slot.get("manual_backend"):
+            _set_backend(public, public["recommended_backend"] or slot.get("default_backend") or _requested_backend(slot))
         if slot.get("logs"):
             public["logs"] = list(slot["logs"])[-200:]
         return public
@@ -437,10 +464,8 @@ class HubState:
             slot = self.slots.get(slot_id)
             if not slot or slot.get("status") != "idle" or not slot.get("ws"):
                 return False
-            backend = _requested_backend(payload) or _requested_backend(slot) or slot.get("default_backend", "")
             try:
-                if backend:
-                    _require_backend(slot, backend, {"api", "cli"})
+                backend = _dispatch_backend(slot, payload, {"api", "cli"})
             except HTTPException:
                 return False
             slot.update({
@@ -619,16 +644,16 @@ class HubState:
                     "connected_at": iso_now(),
                     "last_seen": time.time(),
                     "ws": ws,
-                    "agent_backend": default_backend,
                     "default_backend": default_backend,
-                    "agent_mode": msg.get("agent_mode", ""),
-                    "agent_cli": msg.get("agent_cli", ""),
                     "agent_backends": agent_backends,
                     "agent_plugins": msg.get("agent_plugins") or [],
                     "worker_version": msg.get("worker_version", ""),
                     "capabilities": msg.get("capabilities") or [],
                     "plugin_versions": msg.get("plugin_versions") or {},
                 })
+                if not slot.get("manual_backend"):
+                    rows = effective_backends(slot, self.pool.status())
+                    _set_backend(slot, _recommended_backend(rows) or default_backend)
                 self.slots[slot_id] = slot
             await ws.send_json({"type": "registered", "slot_id": slot_id, "server_time": iso_now()})
             await self.slot_update(slot)
@@ -1581,47 +1606,60 @@ async def slot_ask(slot_id: str, payload: dict[str, Any], request: Request) -> d
     task_id = uuid.uuid4().hex
     async with state.lock:
         slot = state.idle_slot(slot_id)
-        backend = _requested_backend(payload) or _requested_backend(slot) or slot.get("default_backend", "")
-        if backend:
-            _require_backend(slot, backend, {"api", "cli", "mcp"})
+        backend = _dispatch_backend(slot, payload, {"api", "cli", "mcp"})
         agent_mode = "cli" if backend.startswith("cli:") else backend
         agent_cli = backend[4:] if agent_mode == "cli" else ""
+        display_prompt, display_subdir = prompt, subdir
         if backend.startswith("mcp:"):
             name = backend[4:]
             config = _mcp_config_or_404(name)
             if not _matches_slot(name, config, slot):
                 raise HTTPException(400, "MCP binding changed")
-        state.db.create_task(slot_id, f"[agent] {prompt[:160]}", subdir, task_id, status="running")
-        state.db.audit("agent_ask_dispatch", slot["device_id"], slot_id, task_id, "normal", prompt[:300], operator)
+            secrets = _mcp_secrets(config) + [HUB_TOKEN]
+            display_prompt, display_subdir, operator, role = _mcp_redact([prompt, subdir, operator, role], secrets)
+        state.db.create_task(slot_id, f"[agent] {display_prompt[:160]}", display_subdir, task_id, status="running")
+        state.db.audit("agent_ask_dispatch", slot["device_id"], slot_id, task_id, "normal", display_prompt[:300], operator)
         slot.update({
             "status": "busy",
             "current_task_id": task_id,
             "current_stage": role,
-            "current_command": prompt[:160],
+            "current_command": display_prompt[:160],
             "started_at": time.time(),
         })
         if backend.startswith("mcp:"):
             async def _run_mcp_ask():
-                reply_text = ""
                 try:
-                    await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": f"正在通过 {name} MCP 询问 {slot_id}：{prompt}"})
-                    _, session = await _mcp_http_request(config, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}})
+                    await state.slot_update(slot)
+                    await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": f"正在通过 {name} MCP 询问 {slot_id}：{display_prompt}"})
+                    init, session = await _mcp_http_request(config, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}})
+                    if init.get("error"):
+                        raise ValueError("MCP initialization failed")
                     await _mcp_http_request(config, "notifications/initialized", {}, session)
                     args: dict[str, Any] = {"question": prompt}
                     if subdir:
                         args["project"] = subdir
                     res, _ = await _mcp_http_request(config, "tools/call", {"name": "ask_codex", "arguments": args}, session)
-                    if res.get("error") or res.get("result", {}).get("isError"):
+                    if res.get("error") or not isinstance(res.get("result"), dict) or res["result"].get("isError"):
                         raise ValueError("MCP tool failed")
-                    items = ((res or {}).get("result") or {}).get("content") or []
-                    reply_text = str(_mcp_redact("\n".join(str(x.get("text", "")) for x in items if isinstance(x, dict)).strip(), _mcp_secrets(config))) or "MCP 已完成，无文本返回。"
-                    state.db.update_task(task_id, status="succeeded", exit_code=0, result=reply_text[:4000])
+                    items = res["result"].get("content") or []
+                    text = "\n".join(str(x.get("text", "")) for x in items if isinstance(x, dict))
+                    reply_text = _mcp_redact(text.strip(), secrets + [session]) or "MCP 已完成，无文本返回。"
+                    status, exit_code = "succeeded", 0
                 except Exception:
                     reply_text = "MCP 调用失败，请检查服务配置和工具支持"
-                    state.db.update_task(task_id, status="failed", exit_code=1, error=reply_text)
-                await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent", "stream": "stdout", "line": reply_text[:4000]})
-                slot.update({"status": "idle", "current_task_id": None, "current_stage": "", "current_command": ""})
-                await state.broadcast({"type": "task_done", "slot_id": slot_id, "task_id": task_id, "slot": state.public_slot(slot)})
+                    status, exit_code = "failed", 1
+                output = reply_text[:4000]
+                finished = time.time()
+                state.db.update_task(task_id, status=status, exit_code=exit_code, finished_at=finished,
+                                     result=output if not exit_code else None, error=output if exit_code else None)
+                await state.broadcast({"type": "log", "slot_id": slot_id, "task_id": task_id, "phase": "agent",
+                                       "stream": "stderr" if exit_code else "stdout", "line": output})
+                if slot.get("current_task_id") == task_id:
+                    slot.update({"status": "idle", "current_task_id": None, "current_stage": "",
+                                 "current_command": "", "finished_at": finished})
+                await state.broadcast({"type": "task_done", "slot_id": slot_id, "task_id": task_id,
+                                       "status": status, "exit_code": exit_code, "output": output,
+                                       "slot": state.public_slot(slot)})
             asyncio.create_task(_run_mcp_ask())
             return {"task_id": task_id, "slot_id": slot_id, "status": "running", "kind": backend}
         message = {
@@ -1671,11 +1709,11 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not slot:
         raise HTTPException(404, "slot not found")
     backend = _requested_backend(payload)
+    rows = effective_backends(slot)
     if backend:
-        _require_backend(slot, backend, {"api", "cli", "external", "mcp"})
-    slot["agent_backend"] = backend
-    slot["agent_mode"] = "cli" if backend.startswith("cli:") else backend
-    slot["agent_cli"] = backend.split(":", 1)[1] if backend.startswith("cli:") else ""
+        _require_backend(rows, backend, {"api", "cli", "external", "mcp"})
+    slot["manual_backend"] = bool(backend)
+    _set_backend(slot, backend or _recommended_backend(rows) or slot.get("default_backend", ""))
     await state.slot_update(slot)
     return {"slot": state.public_slot(slot), "backend": backend}
 

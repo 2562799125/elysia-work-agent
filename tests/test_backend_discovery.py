@@ -144,3 +144,95 @@ def test_priority_binding_and_legacy(monkeypatch, tmp_path):
     assert "mcp:codex-pc" in rows({"slot_id": "b"})
     monkeypatch.setenv("MCP_SLOT_BINDINGS", '{"codex-pc":"a"}')
     assert best() == "mcp:codex-pc"
+
+
+@pytest.fixture
+def codex_hub(monkeypatch, tmp_path):
+    config = {"url": "https://pc/mcp", "slot_bindings": ["win-coder-2"],
+              "headers": {"Authorization": "Bearer private-test-marker"}}
+    monkeypatch.setattr(main, "_mcp_servers_config", lambda: {"codex-pc": config})
+    monkeypatch.setattr(main, "HUB_TOKEN", "test-hub-token")
+    hub = main.state
+    monkeypatch.setattr(hub, "db", main.Database(tmp_path / "hub.db"))
+    monkeypatch.setattr(hub, "broadcast", AsyncMock())
+    monkeypatch.setattr(hub.orchestrator, "on_slot_available", AsyncMock())
+
+    async def register(sid):
+        ws = AsyncMock()
+        ws.headers = {"authorization": "Bearer test-hub-token"}
+        ws.client = SimpleNamespace(host="worker")
+        msg = {"type": "register", "slot_id": sid, "role": "coder",
+               "agent_backend": "api", "agent_backends": [{"id": "cli:codebuddy"}]}
+        assert await hub.handle_worker_message(ws, msg, None) == sid
+        ws.send_json.reset_mock()
+        return hub.slots[sid]
+
+    return register
+
+
+@pytest.mark.parametrize("sid,expected", [
+    ("win-coder-1", "cli:codebuddy"), ("win-coder-2", "mcp:codex-pc"),
+])
+def test_auto_selection_and_manual_override(codex_hub, sid, expected):
+    async def exercise():
+        slot = await codex_hub(sid)
+        assert slot["agent_backend"] == expected
+        public = main.state.public_slot(dict(slot, agent_backend="api"))
+        assert public["agent_backend"] == public["recommended_backend"] == expected
+        assert public["agent_cli"] == ("codebuddy" if expected.startswith("cli:") else "")
+        await main.slot_backend(sid, {"backend": "api"})
+        slot = await codex_hub(sid)
+        assert slot["manual_backend"] is True
+        assert main.state.public_slot(slot)["agent_backend"] == "api"
+        response = await main.slot_backend(sid, {"backend": ""})
+        assert slot["manual_backend"] is False
+        assert slot["agent_backend"] == response["slot"]["agent_backend"] == expected
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("subdir,failed", [("src", False), ("", False), ("src", True)])
+def test_slot_ask_uses_mcp_without_worker(monkeypatch, codex_hub, subdir, failed):
+    async def exercise():
+        sid = "win-coder-2"
+        slot = await codex_hub(sid)
+        hub = main.state
+        marker = "private-test-marker"
+        prompt = f"check {marker}"
+        session = "test-session-id"
+        reply = {"result": {"content": [{"text": f"answer {marker} {session} test-hub-token"}]}}
+        rpc = AsyncMock(side_effect=[({}, session), ({}, session),
+                                     RuntimeError(marker) if failed else (reply, session)])
+        monkeypatch.setattr(main, "_mcp_http_request", rpc)
+        done = asyncio.Event()
+        events = []
+
+        async def capture(event):
+            events.append(event)
+            if event["type"] == "task_done":
+                done.set()
+
+        hub.broadcast.side_effect = capture
+        response = await main.slot_ask(sid, {"prompt": prompt, "subdir": subdir}, SimpleNamespace(headers={}))
+        tid = response["task_id"]
+        assert response["kind"] == "mcp:codex-pc"
+        assert hub.db.get_task(tid)["status"] == "running"
+        await asyncio.wait_for(done.wait(), timeout=2)
+        assert [c.args[1] for c in rpc.await_args_list] == ["initialize", "notifications/initialized", "tools/call"]
+        args = {"question": prompt}
+        if subdir:
+            args["project"] = subdir
+        assert rpc.await_args.args[2:] == ({"name": "ask_codex", "arguments": args}, session)
+        slot["ws"].send_json.assert_not_called()
+        slot["ws"].send_text.assert_not_called()
+        task = hub.db.get_task(tid)
+        assert task["status"] == events[-1]["status"] == ("failed" if failed else "succeeded")
+        assert task["exit_code"] == int(failed) and task["finished_at"]
+        assert task["error"] if failed else "answer" in task["result"]
+        assert slot["status"] == "idle" and slot["current_task_id"] is None
+        assert events[-1]["task_id"] == tid
+        assert any(e["type"] == "log" and e["line"] == events[-1]["output"] for e in events)
+        for secret in (marker, session, "test-hub-token"):
+            assert secret not in json.dumps([response, events, task, hub.db.list_audit(task_id=tid)])
+
+    asyncio.run(exercise())
