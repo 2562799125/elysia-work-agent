@@ -1412,6 +1412,52 @@ async def slot_command(slot_id: str, payload: dict[str, Any], request: Request) 
     return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""), request.headers.get("X-Operator", "operator"), payload.get("timeout_seconds"))
 
 
+@app.post("/api/slots/{slot_id}/ask", dependencies=[Depends(require_token)])
+async def slot_ask(slot_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    prompt = str(payload.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(400, "prompt is required")
+    subdir = str(payload.get("subdir") or "").strip()
+    role = str(payload.get("role") or "coder").strip().lower() or "coder"
+    operator = request.headers.get("X-Operator", "operator")
+    task_id = uuid.uuid4().hex
+    async with state.lock:
+        slot = state._idle_slot(slot_id)
+        backend = str(slot.get("agent_backend") or "")
+        agent_mode = str(slot.get("agent_mode") or "")
+        agent_cli = str(slot.get("agent_cli") or "")
+        if not backend and agent_mode == "cli" and agent_cli:
+            backend = f"cli:{agent_cli}"
+        state.db.create_task(slot_id, f"[agent] {prompt[:160]}", subdir, task_id, status="running")
+        state.db.audit("agent_ask_dispatch", slot["device_id"], slot_id, task_id, "normal", prompt[:300], operator)
+        slot.update({
+            "status": "busy",
+            "current_task_id": task_id,
+            "current_stage": role,
+            "current_command": prompt[:160],
+            "started_at": time.time(),
+        })
+        message = {
+            "type": "run_task",
+            "task_id": task_id,
+            "kind": "agent",
+            "role": role,
+            "subdir": subdir,
+            "prompt": prompt,
+            "agent_backend": backend,
+            "agent_mode": agent_mode,
+            "agent_cli": agent_cli,
+        }
+        try:
+            await slot["ws"].send_json(message)
+        except Exception as exc:
+            state.db.audit("agent_ask_failed", slot["device_id"], slot_id, task_id, "normal", operator=operator)
+            await state.disconnect_worker(slot["ws"], slot_id)
+            raise HTTPException(502, "worker send failed") from exc
+    await state.slot_update(slot)
+    return {"task_id": task_id, "slot_id": slot_id, "status": "running", "kind": "agent"}
+
+
 @app.post("/api/slots/{slot_id}/sync", dependencies=[Depends(require_token)])
 async def slot_sync(slot_id: str) -> dict[str, Any]:
     slot = state.slots.get(slot_id)
