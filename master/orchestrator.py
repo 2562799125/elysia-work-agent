@@ -123,6 +123,7 @@ class Orchestrator:
                 pipeline["max_rounds"], pipeline_id=pipeline_id, model=pipeline["model"],
                 approval_required=pipeline["require_approval"],
             )
+            self._message(pipeline_id, sender_role="system", target_slot=pipeline.get("planner_slot", ""), kind="requirement", content=f"需求已发布：{requirement}")
             await self._emit_pipeline(pipeline)
             if pipeline["planner_mode"] == "external":
                 pipeline["status"] = "waiting_planner"
@@ -263,6 +264,7 @@ class Orchestrator:
         else:
             subtask["status"] = "reviewing"
         subtask["active_task_id"] = None
+        self._message(pipeline["pipeline_id"], subtask["subtask_id"], assignment.get("slot_id", ""), "coder", pipeline.get("reviewer_slot", ""), "coder_submit", f"Coder 已完成提交「{subtask.get('title', '')}」，等待 Reviewer 审查。")
         self.db.update_subtask(subtask["subtask_id"], **subtask)
         pipeline["status"] = "reviewing"
         await self._save_emit(pipeline)
@@ -295,6 +297,7 @@ class Orchestrator:
                            "diff": "", "test_output": "", "review_feedback": "", "approval_status": "", "approval_reason": ""}
                 pipeline["subtasks"].append(subtask)
                 self.db.create_subtask(pipeline_id, subtask["title"], subtask["files"], subtask["acceptance"], "coder", subtask_id, subtask["description"])
+            self._message(pipeline_id, sender_slot=planner_slot, sender_role="planner", target_slot="", kind="handoff", content=f"Planner 已拆解需求，交接 {len(pipeline['subtasks'])} 个子任务给 Coder。")
             pipeline["planner_slot"] = planner_slot
             pipeline["status"] = "coding"
             pipeline["error"] = None
@@ -319,6 +322,7 @@ class Orchestrator:
             feedback = str(feedback or "")
             round_no = int(subtask.get("attempt") or 0)
             self.db.add_review(pipeline_id, subtask_id, round_no, decision, feedback, {"reviewer_slot": reviewer_slot})
+            self._message(pipeline_id, subtask_id, reviewer_slot, "reviewer", subtask.get("coder_slot_id", ""), "review_pass" if decision == "PASS" else "review_reject", f"Reviewer {decision}：{feedback or '无附加意见'}")
             subtask["active_task_id"] = None
             subtask["reviewer_slot"] = reviewer_slot
             pipeline["reviewer_slot"] = reviewer_slot
@@ -346,6 +350,7 @@ class Orchestrator:
         passed = decision == "PASS" or ("PASS" in raw.upper() and "REJECT" not in raw.upper())
         feedback = parsed.get("feedback") or parsed.get("reason") or parsed.get("comments") or raw
         self.db.add_review(pipeline["pipeline_id"], subtask["subtask_id"], int(subtask.get("attempt", 0)), "PASS" if passed else "REJECT", str(feedback), parsed)
+        self._message(pipeline["pipeline_id"], subtask["subtask_id"], assignment.get("slot_id", ""), "reviewer", subtask.get("coder_slot_id", ""), "review_pass" if passed else "review_reject", f"Reviewer {'PASS' if passed else 'REJECT'}：{feedback}")
         subtask["active_task_id"] = None
         if passed and status in {"succeeded", "success", "done", "completed"}:
             subtask["status"] = "done"
@@ -547,19 +552,32 @@ class Orchestrator:
 
     async def _save_emit(self, pipeline: dict[str, Any]) -> None:
         pipeline["updated_at"] = time.time()
+        list_messages = getattr(self.db, "list_pipeline_messages", None)
+        if list_messages:
+            pipeline["messages"] = list_messages(pipeline["pipeline_id"])
         self.db.update_pipeline(pipeline["pipeline_id"], status=pipeline.get("status", ""), error=pipeline.get("error"), planner_slot=pipeline.get("planner_slot"), reviewer_slot=pipeline.get("reviewer_slot"), planner_mode=pipeline.get("planner_mode", ""), reviewer_mode=pipeline.get("reviewer_mode", ""), plan_json={"subtasks": pipeline.get("subtasks", [])})
         await self._emit_pipeline(pipeline)
 
     async def _emit_pipeline(self, pipeline: dict[str, Any]) -> None:
         await self.emit({"type": "pipeline_update", "pipeline": self.public_pipeline(pipeline)})
 
+    def _message(self, pipeline_id: str, subtask_id: str | None = None, sender_slot: str = "", sender_role: str = "system", target_slot: str = "", kind: str = "message", content: str = "") -> dict[str, Any]:
+        add_message = getattr(self.db, "add_pipeline_message", None)
+        if not add_message:
+            return {"pipeline_id": pipeline_id, "content": content}
+        message_id = add_message(pipeline_id, subtask_id, sender_slot, sender_role, target_slot, kind, content)
+        return {"id": message_id, "pipeline_id": pipeline_id, "subtask_id": subtask_id, "sender_slot": sender_slot, "sender_role": sender_role, "target_slot": target_slot, "kind": kind, "content": content, "created_at": time.time()}
+
     @staticmethod
     def public_pipeline(pipeline: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in pipeline.items() if k not in {"_internal"}}
+        result = {k: v for k, v in pipeline.items() if k not in {"_internal"}}
+        result["messages"] = pipeline.get("messages") or []
+        return result
 
     def get_pipeline(self, pipeline_id: str) -> Optional[dict[str, Any]]:
         pipeline = self.pipelines.get(pipeline_id)
         if pipeline:
+            pipeline["messages"] = self.db.list_pipeline_messages(pipeline_id)
             return self.public_pipeline(pipeline)
         row = self.db.get_pipeline(pipeline_id)
         return row

@@ -668,6 +668,45 @@ async def api_pipelines(limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]
     return {"pipelines": state.orchestrator.list_pipelines(limit)}
 
 
+@app.get("/api/pipelines/{pipeline_id}/messages", dependencies=[Depends(require_token)])
+async def api_pipeline_messages(pipeline_id: str) -> dict[str, Any]:
+    if not state.orchestrator.get_pipeline(pipeline_id):
+        raise HTTPException(404, "pipeline not found")
+    return {"messages": state.db.list_pipeline_messages(pipeline_id)}
+
+
+@app.post("/api/pipelines/{pipeline_id}/messages", dependencies=[Depends(require_token)])
+async def post_pipeline_message(pipeline_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    if not state.orchestrator.get_pipeline(pipeline_id):
+        raise HTTPException(404, "pipeline not found")
+    content = str(payload.get("content") or payload.get("message") or "").strip()
+    if not content:
+        raise HTTPException(400, "content is required")
+    message = {
+        "id": state.db.add_pipeline_message(
+            pipeline_id,
+            payload.get("subtask_id"),
+            str(payload.get("sender_slot") or request.headers.get("X-Operator") or "operator"),
+            str(payload.get("sender_role") or "user"),
+            str(payload.get("target_slot") or ""),
+            str(payload.get("kind") or "chat"),
+            content,
+        ),
+        "pipeline_id": pipeline_id,
+        "subtask_id": payload.get("subtask_id"),
+        "sender_slot": str(payload.get("sender_slot") or request.headers.get("X-Operator") or "operator"),
+        "sender_role": str(payload.get("sender_role") or "user"),
+        "target_slot": str(payload.get("target_slot") or ""),
+        "kind": str(payload.get("kind") or "chat"),
+        "content": content,
+        "created_at": time.time(),
+    }
+    await state.broadcast({"type": "pipeline_message", "message": message})
+    return {"message": message}
+
+
+
+
 @app.get("/api/pipelines/{pipeline_id}", dependencies=[Depends(require_token)])
 async def api_pipeline(pipeline_id: str) -> dict[str, Any]:
     pipeline = state.orchestrator.get_pipeline(pipeline_id)
@@ -676,8 +715,6 @@ async def api_pipeline(pipeline_id: str) -> dict[str, Any]:
     pipeline["reviews"] = state.db.list_reviews(pipeline_id)
     pipeline["logs"] = state.db.list_pipeline_logs(pipeline_id)
     return pipeline
-
-
 @app.post("/api/pipelines", dependencies=[Depends(require_token)])
 async def create_pipeline(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     try:

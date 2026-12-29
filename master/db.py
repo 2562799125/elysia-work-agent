@@ -92,6 +92,13 @@ class Database:
                     decision TEXT NOT NULL, feedback TEXT NOT NULL DEFAULT '', raw TEXT, created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_reviews_subtask ON reviews(subtask_id, round);
+                CREATE TABLE IF NOT EXISTS pipeline_messages (
+                    id INTEGER PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES pipelines(pipeline_id) ON DELETE CASCADE,
+                    subtask_id TEXT, sender_slot TEXT NOT NULL DEFAULT '', sender_role TEXT NOT NULL DEFAULT 'system',
+                    target_slot TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pipeline_messages_lookup ON pipeline_messages(pipeline_id, id);
                 CREATE TABLE IF NOT EXISTS tasks (
                     task_id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, subdir TEXT NOT NULL DEFAULT '', command TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'queued', exit_code INTEGER, created_at REAL NOT NULL,
@@ -422,7 +429,22 @@ class Database:
             if row and include_subtasks:
                 row["subtasks"] = [self._decode(x) for x in conn.execute("SELECT * FROM subtasks WHERE pipeline_id=? ORDER BY created_at", (pipeline_id,)).fetchall()]
                 row["reviews"] = [dict(x) for x in conn.execute("SELECT * FROM reviews WHERE pipeline_id=? ORDER BY review_id", (pipeline_id,)).fetchall()]
+                row["messages"] = [dict(x) for x in conn.execute("SELECT * FROM pipeline_messages WHERE pipeline_id=? ORDER BY id", (pipeline_id,)).fetchall()]
             return row
+
+    def add_pipeline_message(self, pipeline_id, subtask_id=None, sender_slot="", sender_role="system", target_slot="", kind="message", content=""):
+        content = str(content or "").strip()
+        if not content:
+            raise ValueError("content is required")
+        with self._lock, self._connect() as conn:
+            return conn.execute(
+                "INSERT INTO pipeline_messages(pipeline_id,subtask_id,sender_slot,sender_role,target_slot,kind,content,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                (str(pipeline_id), subtask_id, str(sender_slot or ""), str(sender_role or "system"), str(target_slot or ""), str(kind or "message"), content, time.time()),
+            ).lastrowid
+
+    def list_pipeline_messages(self, pipeline_id, limit=1000):
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM pipeline_messages WHERE pipeline_id=? ORDER BY id LIMIT ?", (str(pipeline_id), max(1, min(int(limit), 5000)))).fetchall()]
 
     def list_pipelines(self, limit=100):
         with self._lock, self._connect() as conn: return [self._decode(x) for x in conn.execute("SELECT * FROM pipelines ORDER BY created_at DESC LIMIT ?", (max(1,min(int(limit),1000)),)).fetchall()]
