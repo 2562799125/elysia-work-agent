@@ -1422,7 +1422,7 @@ async def slot_ask(slot_id: str, payload: dict[str, Any], request: Request) -> d
     operator = request.headers.get("X-Operator", "operator")
     task_id = uuid.uuid4().hex
     async with state.lock:
-        slot = state._idle_slot(slot_id)
+        slot = state.idle_slot(slot_id)
         backend = str(slot.get("agent_backend") or "")
         agent_mode = str(slot.get("agent_mode") or "")
         agent_cli = str(slot.get("agent_cli") or "")
