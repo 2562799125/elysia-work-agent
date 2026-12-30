@@ -189,12 +189,22 @@ def test_global_cli_hub_contract():
     assert "viewMode:localStorage.getItem('agentWorkbenchView')||'duo'" in html
     hub = html.split('id="cliHubView"', 1)[1].split('id="gridView"', 1)[0]
     hero = hub.split('id="cliHeroCard"', 1)[1].split('id="cliHubToolbar"', 1)[0]
+    duo = html.split('id="duoView"', 1)[1].split('id="cliHubView"', 1)[0]
+    assert 'id="duoSourceOpen"' in duo and '打开软件' in duo
+    assert 'openBrainApp' not in html
+    brains = hero.split('id="masterChatBrain"', 1)[1].split('</select>', 1)[0]
+    assert 'value="antigravity"' not in brains
+    assert brains.count('<option') == 2
+    assert 'value="codex">Codex CLI' in brains and 'value="gemini">Gemini CLI' in brains
+    assert 'syncCliBrainOptions' in html
+    assert '桌面端历史 · Antigravity（只读）' in html
+    assert '该会话属于桌面端 Antigravity' in html
     assert html.count('id="cliHeroCard"') == 1
     for obsolete in ('cliHeroTabs', 'data-cli-hero', 'agentWorkbenchCliHero', 'state.cliHero',
                      'masterChatCompose', 'masterChatInput', 'masterChatViewBtn'):
         assert obsolete not in html
     for control in ('cliChatSidebar', 'toggleChatRail', 'newMasterChat', 'masterChatList',
-                    'masterChatMessages', 'masterChatBrain', 'openBrainApp', 'cliPipelineRow',
+                    'masterChatMessages', 'masterChatBrain', 'cliPipelineRow',
                     'masterChatRepo', 'masterChatSlot', 'masterChatDispatch'):
         assert f'id="{control}"' in hero
     assert html.count('id="cliBroadcastForm"') == 1

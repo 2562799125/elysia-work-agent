@@ -144,12 +144,12 @@
     .codex-live-bar .live-pill[data-state=running]{background:#dbeafe;color:#1d4ed8}
     .codex-live-bar .live-pill[data-state=unauthorized],.codex-live-bar .live-pill[data-state=forbidden],.codex-live-bar .live-pill[data-state=stalled],.codex-live-bar .live-pill[data-state=failed],.codex-live-bar .live-pill[data-state=unavailable]{background:#fee2e2;color:#b91c1c}
     .codex-live-bar button{margin-left:auto;height:24px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;padding:0 9px;font-size:10px}
-    .open-app-btn{height:30px;border:1px solid #bfdbfe;border-radius:8px;background:#eff6ff;color:#1d4ed8;padding:0 10px;font-size:11px;font-weight:600;white-space:nowrap}
-    .open-app-btn:hover{background:#dbeafe}
     .thinking-bubble{display:inline-flex;align-items:center;gap:8px;border:1px solid #bfdbfe;border-radius:12px;background:linear-gradient(110deg,#eff6ff,#f5f3ff);color:#1e40af;padding:10px 14px;font-size:12px;margin-top:4px;animation:thinking-pulse 1.6s ease-in-out infinite}
     .thinking-dots{display:inline-flex;gap:3px}.thinking-dots i{width:5px;height:5px;border-radius:99px;background:#2563eb;animation:thinking-dot 1.2s ease-in-out infinite}.thinking-dots i:nth-child(2){animation-delay:.2s}.thinking-dots i:nth-child(3){animation-delay:.4s}
     @keyframes thinking-pulse{50%{opacity:.78}}@keyframes thinking-dot{0%,80%,100%{transform:translateY(0);opacity:.4}40%{transform:translateY(-3px);opacity:1}}
     .planner-pill{border:1px solid #93c5fd;border-radius:5px;background:#dbeafe;color:#1d4ed8;padding:1px 5px;font-size:9px;white-space:nowrap}
+    .desktop-chat-pill{margin-left:6px;padding:1px 6px;border-radius:10px;background:#edf1f6;color:#64748b;font-size:11px}
+    #cliDesktopChatNotice{padding:8px 10px;background:#f5f7fa;color:#52647b;border-radius:8px;line-height:1.6}
     #masterChatList{display:grid;gap:6px;align-content:start;overflow:auto;min-height:0}
     .master-chat-item{display:block}
     .master-chat-item>button{width:100%;text-align:left;border:1px solid transparent;border-radius:10px;background:transparent;padding:9px 10px;color:#1e293b;transition:background .15s,border-color .15s}
@@ -334,8 +334,7 @@
                 <strong id="masterChatTitle">统一总控指令台</strong>
                 <span id="masterChatSession" class="note">已就绪 · Codex</span>
                 <button id="toggleChatRail" type="button" aria-controls="cliChatSidebar" aria-expanded="true">会话</button>
-                <select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option><option value="antigravity">Antigravity</option></select>
-                <button id="openBrainApp" type="button" class="open-app-btn">打开软件</button>
+                <select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option></select>
                 <button id="togglePipeline" type="button" aria-controls="cliPipelineRow" aria-expanded="false">流水线</button>
               </div>
               <div id="masterChatMessages" class="master-chat-messages"></div>
@@ -566,7 +565,7 @@
       return `<option value="${esc(row.id)}" title="${esc(reason)}"${disabled?' disabled':''}>${esc(text)}</option>`;
     }).join('');
   }
-  function refreshBackendSelectors(){const select=$('#agentBackendSelect');if(!select)return;const current=select.value;select.innerHTML='<option value="">按各槽位设置</option>'+backendRows().map(x=>`<option value="${esc(x.id)}">${esc(x.label||x.id)}</option>`).join('');if([...select.options].some(x=>x.value===current))select.value=current}
+  function refreshBackendSelectors(){syncCliBrainOptions();const select=$('#agentBackendSelect');if(!select)return;const current=select.value;select.innerHTML='<option value="">按各槽位设置</option>'+backendRows().map(x=>`<option value="${esc(x.id)}">${esc(x.label||x.id)}</option>`).join('');if([...select.options].some(x=>x.value===current))select.value=current}
   function renderKeys(keys=[]){const el=$('#keyPool');if(!keys.length){el.innerHTML='<span class="pool-chip">尚未配置供应商</span>';return}el.innerHTML=keys.map(k=>{const secs=Math.ceil(Number(k.cooldown_remaining||0));const off=!enabled(k);const available=k.available!==false&&k.status!=='unavailable';const text=off?'停用':secs>0?`冷却 ${secs}s`:available?'可用':'不可用';return `<span class="pool-chip" title="${esc(k.name||'供应商')}"><span>${esc(k.name||'供应商')}</span><span style="color:${off?'#8e98a8':secs>0?'#f2c66d':available?'#65d69a':'#fb7185'}">${esc(text)}</span><span class="mono" style="color:#7d899b">${esc(k.masked_key||'••••')}</span></span>`}).join('')}
   function renderModels(providers){const models=[...new Set(providers.filter(enabled).flatMap(p=>p.chat_models??[...modelsOf(p),p.default_model]).filter(Boolean))].sort();const select=$('#modelSelect');const current=select.value;select.replaceChildren(new Option('模型自动匹配',''),...models.map(m=>new Option(m,m)));if(models.includes(current))select.value=current}
   function renderProviders(providers=[]){renderModels(providers);const list=$('#providerList');const next=providers.map(({id,name,masked_key,base_url,default_model,role_scope,priority,enabled,models})=>({id:String(id),name,masked_key,base_url,default_model,role_scope,priority,enabled,models}));state.providers=next;$('#providerCount').textContent=next.length;list.innerHTML=next.map(p=>{const on=enabled(p),models=modelsOf(p);return `<article class="provider-row"><div style="display:flex;gap:8px;align-items:center"><strong style="font-size:12px;margin-right:auto">${esc(p.name)}</strong><span style="font-size:10px;color:${on?'#65d69a':'#8e98a8'}">● ${on?'启用':'停用'}</span></div><div class="note" style="margin-top:4px">${esc(p.base_url)}</div><div class="note" style="margin-top:3px">${esc(p.masked_key||'未配置')} · ${esc(p.role_scope||'all')} · 优先级 ${esc(p.priority??100)}</div><div style="font-size:11px;color:#a5b4fc;margin-top:7px">默认模型 · ${esc(p.default_model||'自动匹配')}</div>${models.length?`<details class="note" style="margin-top:5px"><summary>已拉取 ${models.length} 个模型</summary>${esc(models.join(' · '))}</details>`:'<span class="note">未拉取模型</span>'}<div class="provider-actions"><button type="button" data-provider-edit="${esc(p.id)}">编辑</button><button type="button" data-provider-probe="${esc(p.id)}">测速</button><button type="button" data-provider-toggle="${esc(p.id)}">${on?'停用':'启用'}</button><button type="button" class="delete" data-provider-delete="${esc(p.id)}">删除</button></div></article>`}).join('')||'<div class="needs-empty">暂无供应商。填写名称、地址和 API Key 即可添加。</div>'}
@@ -588,15 +587,38 @@
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeChatMenu()});
   async function renameMasterChat(id){const current=state.masterChats.find(c=>c.chat_id===id);const title=prompt('输入新的会话名称',current?.title||'');if(!title||!title.trim())return;try{const d=await api('/api/chats/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({title:title.trim()})});const row=state.masterChats.find(c=>c.chat_id===id);if(row)Object.assign(row,d.chat);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===id)state.selectedMasterChat={...state.selectedMasterChat,...d.chat};renderMasterChat()}catch(e){alert('重命名失败：'+e.message)}}
   function brainDisplay(brain){const b=String(brain||'').toLowerCase();return b==='antigravity'?'Antigravity':b==='gemini'?'Gemini':'Codex'}
-  function brainFilterForSlot(id){const s=String(id||'').toLowerCase();return s.includes('gemini')?'gemini':s.includes('antigravity')?'antigravity':s.includes('codex')?'codex':''}
+  function syncCliBrainOptions(preferred){
+    const select=$('#masterChatBrain');
+    const online=[...state.slots.values()].filter(slot=>slot.status!=='offline');
+    const rows=online.flatMap(slot=>slot.effective_backends??slot.agent_backends??[]);
+    const backends=online.length&&!rows.length?state.backends:rows;
+    const options=[...select.options];
+    for(const option of options){
+      const id='cli:'+option.value;
+      option.disabled=!backends.some(row=>row.id===id&&row.installed&&row.available);
+      option.textContent=backendLabel(id)+(option.disabled?'（未安装）':'');
+    }
+    const chat=state.selectedMasterChat;
+    const wanted=chat?.brain||preferred||select.value;
+    const enabled=options.filter(option=>!option.disabled);
+    select.value=enabled.find(option=>option.value===wanted)?.value||enabled[0]?.value||'codex';
+    select.disabled=!enabled.length;
+    $('#newMasterChat').disabled=select.disabled;
+    $('#masterChatSession').textContent=chat?.brain==='antigravity'
+      ?'桌面端历史 · Antigravity（只读）'
+      :chat?'已连接 · '+brainDisplay(chat.brain)
+      :select.disabled?'暂无可用 CLI':'已就绪 · '+brainDisplay(select.value);
+  }
   const cliReceipts=new Map();
   function renderMasterChat(){
     const chat=state.selectedMasterChat;
-    $('#masterChatList').innerHTML=state.masterChats.map(c=>`<div class="master-chat-item"><button type="button" class="${chat&&chat.chat_id===c.chat_id?'active':''}" data-master-chat="${esc(c.chat_id)}" title="右键重命名或删除">${esc(c.title)}<br><span class="note">${esc(brainDisplay(c.brain))}</span></button></div>`).join('')||'<div class="needs-empty">暂无会话</div>';
+    $('#masterChatList').innerHTML=state.masterChats.map(c=>`<div class="master-chat-item"><button type="button" class="${chat&&chat.chat_id===c.chat_id?'active':''}" data-master-chat="${esc(c.chat_id)}" title="右键重命名或删除">${esc(c.title)}<br><span class="note">${esc(brainDisplay(c.brain))}</span>${c.brain==='antigravity'?'<span class="desktop-chat-pill">桌面端</span>':''}</button></div>`).join('')||'<div class="needs-empty">暂无会话</div>';
     $$('[data-master-chat]').forEach(b=>{b.onclick=()=>loadMasterChat(b.dataset.masterChat);b.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();openChatMenu(e.clientX,e.clientY,b.dataset.masterChat)}});
     $('#masterChatTitle').textContent=chat?.title||'统一总控指令台';
-    if(chat)$('#masterChatBrain').value=chat.brain;
-    $('#masterChatSession').textContent=(chat?'已连接 · ':'已就绪 · ')+brainDisplay($('#masterChatBrain').value);
+    syncCliBrainOptions();
+    const desktop=chat?.brain==='antigravity';
+    $('#cliPlanBtn').disabled=desktop||state.thinkingChats.has(chat?.chat_id);
+    $('#masterChatDispatch').disabled=desktop;
     const messages=chat?.messages||[];
     const timeline=messages.map((m,index)=>{
       const fill=m.role==='assistant'?`<button type="button" data-fill-plan="${index}">一键填到输入框</button>`:'';
@@ -609,7 +631,8 @@
     const thinkingBrain=state.thinkingChats.get(chat?.chat_id);
     const thinkingHtml=thinkingBrain?`<div class="thinking-bubble"><span>${esc(brainDisplay(thinkingBrain))} 正在思考</span><span class="thinking-dots"><i></i><i></i><i></i></span></div>`:'';
     const box=$('#masterChatMessages');
-    box.innerHTML=timeline.join('')+thinkingHtml||'<div class="needs-empty">暂无消息</div>';
+    const notice=desktop?'<div id="cliDesktopChatNotice" class="note">该会话属于桌面端 Antigravity，请切换到「桌面端联动 → 双端交流」继续对话；你仍可将下方消息直发选中 CLI，或新建 Codex CLI 会话。</div>':'';
+    box.innerHTML=timeline.join('')+thinkingHtml+notice||'<div class="needs-empty">暂无消息</div>';
     box.scrollTop=box.scrollHeight;
   }
   const cliInput=$('#cliBroadcastInput');
@@ -626,7 +649,9 @@
   async function deleteMasterChat(id){if(!confirm('确认删除这个总控会话？'))return;try{await api('/api/chats/'+encodeURIComponent(id),{method:'DELETE'});cliReceipts.delete(id);state.masterChats=state.masterChats.filter(c=>c.chat_id!==id);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===id){state.selectedMasterChat=null;if(state.masterChats.length)await loadMasterChat(state.masterChats[0].chat_id);else renderMasterChat()}else renderMasterChat()}catch(e){alert('删除失败：'+e.message)}}
   async function loadMasterChats(){try{const d=await api('/api/chats');state.masterChats=d.chats||[];if(!state.selectedMasterChat&&state.masterChats.length)await loadMasterChat(state.masterChats[0].chat_id);else renderMasterChat()}catch(e){}}
   async function loadMasterChat(id){try{const d=await api('/api/chats/'+encodeURIComponent(id));state.selectedMasterChat=d.chat;renderMasterChat()}catch(e){alert('加载总控会话失败：'+e.message)}}
-  async function createMasterChat(){try{const d=await api('/api/chats',{method:'POST',body:JSON.stringify({brain:$('#masterChatBrain').value,title:'新对话'})});state.masterChats.unshift(d.chat);state.selectedMasterChat=d.chat;renderMasterChat();return d.chat}catch(e){alert('创建会话失败：'+e.message)}}
+  async function createMasterChat(){
+    if($('#masterChatBrain').disabled){alert('暂无可用 CLI');return}
+    try{const d=await api('/api/chats',{method:'POST',body:JSON.stringify({brain:$('#masterChatBrain').value,title:'新对话'})});state.masterChats.unshift(d.chat);state.selectedMasterChat=d.chat;renderMasterChat();return d.chat}catch(e){alert('创建会话失败：'+e.message)}}
   async function loadCodexPcStatus(){const bar=$('#codexLiveBar'),pill=$('#codexLiveState'),detail=$('#codexLiveDetail');if(!bar||!state.token)return;pill.dataset.state='running';pill.textContent='检测中…';try{const d=await api('/api/mcp/codex-pc/status');const labels={unauthorized:'HTTP 401 · 未授权',forbidden:'HTTP 403 · 请验证最新配置',idle:'空闲',running:'运行中',completed:'已完成',failed:'失败',stalled:'可能卡住/超时',unavailable:'不可用'};pill.dataset.state=d.state||'unavailable';pill.textContent=labels[d.state]||d.state||'未知';detail.textContent=[d.version?'v'+d.version:'',d.active_job_id?'job: '+d.active_job_id:'',d.summary||''].filter(Boolean).join(' · ')||'已连接'}catch(e){pill.dataset.state='unavailable';pill.textContent='查询失败';detail.textContent=e.message}}
   let lastAutoCheckedSlot=null;
   function renderCodexLiveBar(slot){
@@ -1132,8 +1157,8 @@
       if(state.viewMode==='duo'&&duoOnline(slot))selectDuoSource(id);
     }
     renderWorkspace();
-    const brain=brainFilterForSlot(id);
-    if(brain&&!state.selectedMasterChat)$('#masterChatBrain').value=brain;
+    const brain=String(id).toLowerCase().match(/codex|gemini/)?.[0];
+    if(brain&&!state.selectedMasterChat)syncCliBrainOptions(brain);
     $('#workspace').scrollIntoView({block:'nearest'});
   }
   function setLogMode(id,mode){state.slotLogMode.set(id,mode);if(id===state.selectedSlotId)state.focusLogMode=mode;renderWorkspace()}
@@ -1397,19 +1422,19 @@
   function connect(){if(state.ws)state.ws.close();state.ws=null;poolUpdate({providers:[]});if(!state.token){setConn('未连接');return}const proto=location.protocol==='https:'?'wss':'ws';const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);state.ws=socket;setConn('连接中');socket.onopen=()=>{if(state.ws===socket){setConn('已连接',true);refresh()}};socket.onclose=()=>{if(state.ws===socket)setConn('未连接')};socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};socket.onmessage=e=>{if(state.ws!==socket)return;let m;try{m=JSON.parse(e.data)}catch{return}const type=m.type||m.event;if(type==='pty_output'||type==='pty_state'){terminalEvent(m);return}if(type==='snapshot'){terminal=null;renderSlots(m.slots||[]);hydratePtyStatuses();poolUpdate(m);(m.pipelines||[]).forEach(renderPipeline);renderApprovals(m.approvals||[])}else if(type==='slot_update'||type==='slot_state'||type==='worker_status'){const incoming=m.slot||m;const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:Array.isArray(incoming.logs)?incoming.logs:(old.logs||[])});renderWorkspace();if(state.viewMode==='duo')renderDuo()}else if(type==='log'){const id=m.slot_id;const old=state.slots.get(id)||{slot_id:id,status:'offline',logs:[]};old.logs=old.logs||[];old.logs.push(m);old.logs=old.logs.slice(-300);state.slots.set(id,old);if(!state.selectedSlotId)state.selectedSlotId=id;renderWorkspace();if(state.viewMode==='duo')renderDuo()}else if(type==='task_done'){const incoming=m.slot||{};if(incoming.slot_id){const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:old.logs||[]})}renderWorkspace();if(state.viewMode==='duo')renderDuo()}else if(type==='pipeline_update'||type==='pipeline_state')renderPipeline(m.pipeline||m);else if(type==='pipeline_message'){const msg=m.message||{};const p=state.pipelines.get(msg.pipeline_id);if(p){p.messages=[...(p.messages||[]),msg];renderPipeline(p)}if(state.viewMode==='duo')renderDuo()}else if(type==='master_chat_message'){const msg=m.message||{};if(msg.role&&msg.role!=='user')state.thinkingChats.delete(msg.chat_id);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===msg.chat_id){const exists=(state.selectedMasterChat.messages||[]).some(x=>x.id===msg.id);if(!exists){state.selectedMasterChat.messages=[...(state.selectedMasterChat.messages||[]),msg];renderMasterChat()}}if(state.viewMode==='duo')renderDuo()}else if(type==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval()}else if(type==='approval_resolved'){const rid=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==rid&&x.status==='pending'))}else if(type==='providers_updated'||type==='keys'||type==='key_pool')poolUpdate(m)}}
   async function refresh(){if(!state.token){setConn('未连接');return}try{const d=await api('/api/state');renderSlots(d.slots||[]);if(state.globalMode==='cli')refreshCliHub();poolUpdate(d);(d.pipelines||[]).forEach(renderPipeline)}catch(e){setConn('接口错误')}}
   $('#connectionForm').onsubmit=e=>{e.preventDefault();state.token=$('#tokenInput').value.trim();if(state.token)localStorage.setItem('agentWorkbenchToken',state.token);else localStorage.removeItem('agentWorkbenchToken');connect()};
-  $('#openBrainApp').onclick=async()=>{const app=$('#masterChatBrain').value||'antigravity';try{await api('/api/local/open-app',{method:'POST',body:JSON.stringify({app})})}catch(e){alert('打开软件失败：'+e.message)}};
   $('#refreshCodexStatus').onclick=loadCodexPcStatus;
   setInterval(()=>{
     if(!$('#codexLiveBar').hidden&&!document.hidden)loadCodexPcStatus();
   },15000);
   $('#duoViewBtn').onclick=()=>setViewMode('duo');$('#focusViewBtn').onclick=()=>setViewMode('focus');$('#gridViewBtn').onclick=()=>setViewMode('grid');$('#theaterViewBtn').onclick=()=>{if(!state.selectedPipelineId)state.selectedPipelineId=[...state.pipelines.keys()][0];setViewMode('theater');loadTheater(state.pipelines.get(state.selectedPipelineId))};$('#newMasterChat').onclick=createMasterChat;$('#refreshBtn').onclick=refresh;$('#needsYouAnchor').onclick=()=>$('#approvalInbox').scrollIntoView({behavior:'smooth',block:'start'});
   $('#cliPlanBtn').onclick=async e=>{
+    if(state.selectedMasterChat?.brain==='antigravity')return;
     const draft=cliInput.value,content=draft.trim();
     if(!content){cliInput.focus();return}
     const button=e.currentTarget;
     button.disabled=true;
     const chat=state.selectedMasterChat||await createMasterChat();
-    if(!chat){button.disabled=false;return}
+    if(!chat){renderMasterChat();return}
     const id=chat.chat_id;
     state.thinkingChats.set(id,chat.brain);
     renderMasterChat();
@@ -1429,7 +1454,6 @@
       state.thinkingChats.delete(id);
       alert('发送失败：'+err.message);
     }finally{
-      button.disabled=false;
       renderMasterChat();
     }
   };
