@@ -195,6 +195,9 @@ def test_global_cli_hub_contract():
     assert 'id="duoSourceSelect"' in html
     assert 'id="duoTargetSelect"' in html
     assert 'id="duoComposeForm"' in html
+    assert 'id="theaterViewBtn"' not in html
+    assert 'id="theaterView"' not in html
+    assert '协作剧场' not in html
     assert "viewMode:localStorage.getItem('agentWorkbenchView')||'duo'" in html
     hub = html.split('id="cliHubView"', 1)[1].split('id="gridView"', 1)[0]
     hero = hub.split('id="cliHeroCard"', 1)[1].split('id="cliHubToolbar"', 1)[0]
@@ -234,7 +237,7 @@ def test_global_cli_hub_contract():
     assert "$('#cliStartAll').onclick" in script
     assert "$('#cliStopAll').onclick" in script
     assert ".map(c=>c.dataset.cliCard)" in script
-    migration = script.split("if(state.viewMode==='chat'){", 1)[1].split('}', 1)[0]
+    migration = script.split("if(state.viewMode==='chat'||state.viewMode==='theater'){", 1)[1].split('}', 1)[0]
     assert "state.viewMode='duo'" in migration
     assert "localStorage.setItem('agentWorkbenchView','duo')" in migration
     assert "$('#switchCliShortcut').onclick=()=>setGlobalMode('cli')" in script
