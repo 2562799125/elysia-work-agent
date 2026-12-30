@@ -458,6 +458,14 @@ class HubState:
 
     def public_slot(self, slot: dict[str, Any]) -> dict[str, Any]:
         public = {k: v for k, v in slot.items() if k not in {"ws", "logs", "peer_host"}}
+        peer_host = slot.get("peer_host", "")
+        try:
+            if ipaddress.ip_address(peer_host) in ipaddress.ip_network("100.64.0.0/10"):
+                public["tailscale_ip"] = peer_host
+            else:
+                public["tailscale_ip"] = ""
+        except ValueError:
+            public["tailscale_ip"] = ""
         rows = effective_backends(slot, self.pool.status())
         public["effective_backends"] = rows
         public["pty_backends"] = sorted(PTY_BACKENDS)
@@ -1669,7 +1677,27 @@ def _mcp_config_or_404(name: str) -> dict[str, Any]:
     return config
 
 
-LOCAL_APPS = {"antigravity": "Antigravity", "codex": "Codex", "gemini": "Gemini"}
+LOCAL_APPS = {"antigravity": "Antigravity", "codex": "Codex", "gemini": "Gemini", "rustdesk": "RustDesk"}
+
+def _tailscale_target_ok(value: str) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    if re.fullmatch(r"[0-9]{6,15}", value):
+        return True
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    networks = ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
+    return any(addr in ipaddress.ip_network(net) for net in networks) or (addr.version == 6 and (addr.is_loopback or addr.is_private))
+
+def _cached_tailscale_ip() -> str:
+    try:
+        result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=1, check=False)
+        value = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+        return value if _tailscale_target_ok(value) and "." in value else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 @app.post("/api/local/open-app", dependencies=[Depends(require_token)])
@@ -1688,6 +1716,59 @@ async def local_open_app(payload: dict[str, Any], request: Request) -> dict[str,
     if code:
         raise HTTPException(502, "打开失败，请检查主控机是否已安装该软件")
     return {"ok": True, "app": app_id}
+
+@app.post("/api/local/open-rustdesk", dependencies=[Depends(require_token)])
+async def local_open_rustdesk(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    target = payload.get("target", "")
+    if not isinstance(target, str):
+        target = ""
+    target = target.strip()
+    if target and not _tailscale_target_ok(target):
+        raise HTTPException(400, "无效的目标 IP 或 RustDesk ID")
+    if sys.platform != "darwin":
+        raise HTTPException(501, "仅支持在 macOS 主控机上打开 RustDesk")
+    if not Path("/Applications/RustDesk.app").is_dir():
+        raise HTTPException(404, "本机未安装 RustDesk")
+    state.db.audit("local_open_rustdesk", detail=target, operator=plugin_operator(request))
+    args = ("open", "-a", "RustDesk", f"rustdesk://connection/new/{target}") if target else ("open", "-a", "RustDesk")
+    try:
+        process = await asyncio.create_subprocess_exec(*args)
+        code = await process.wait()
+    except OSError:
+        raise HTTPException(502, "无法启动 RustDesk") from None
+    if code:
+        raise HTTPException(502, "打开 RustDesk 失败")
+    return {"ok": True, "target": target}
+
+@app.get("/api/remote/info", dependencies=[Depends(require_token)])
+async def remote_info() -> dict[str, Any]:
+    peers = {}
+    for slot in state.slots.values():
+        if slot.get("status") == "offline":
+            continue
+        public = state.public_slot(slot)
+        key = (public.get("host_name") or public.get("hostname") or public.get("slot_id"), public.get("tailscale_ip", ""))
+        peers[key] = {"slot_id": public.get("slot_id"), "host_name": key[0], "tailscale_ip": key[1], "online": True}
+    return {"rustdesk_installed": sys.platform == "darwin" and Path("/Applications/RustDesk.app").is_dir(), "mac_tailscale_ip": _cached_tailscale_ip(), "dashboard_port": int(os.getenv("PORT", "8000")), "peers": list(peers.values())}
+
+@app.get("/api/remote/probe", dependencies=[Depends(require_token)])
+async def remote_probe(host: str, port: int = 21118) -> dict[str, Any]:
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        raise HTTPException(400, "无效的目标地址") from None
+    allowed = addr.is_loopback or addr.is_private or addr in ipaddress.ip_network("100.64.0.0/10")
+    if port != 21118 or not allowed:
+        raise HTTPException(400, "仅允许探测 RustDesk 21118 私有地址")
+    reachable = False
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=1.5)
+        writer.close()
+        await writer.wait_closed()
+        reachable = True
+    except (OSError, asyncio.TimeoutError):
+        pass
+    return {"host": host, "port": port, "reachable": reachable}
 
 
 def _codex_tool_data(reply: dict[str, Any]) -> dict[str, Any]:
