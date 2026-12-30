@@ -525,11 +525,28 @@ def test_cli_waiting_and_layout_contract():
         ".cli-resizer", "--cli-drawer-width", "splitter.onpointerup",
         "Math.max(320,Math.min(720", "sendPtyResize(t,true)",
         "localStorage.setItem('agentWorkbenchDrawerWidth'", "localStorage.setItem('agentWorkbenchCliCols'",
+        "function renderDuoSide("
     ):
         assert needle in html
     for value in ("auto", "1", "2", "3"):
         assert f'data-cli-cols="{value}"' in html
 
+
+
+def test_duo_render_node_smoke():
+    html = (Path(__file__).resolve().parents[1] / "master/static/index.html").read_text()
+    start = html.index("  function renderDuo(){")
+    end = html.index("\n  let duoLoadTicket", start)
+    render = html[start:end].strip()
+    script = """
+const state={globalMode:'desktop',viewMode:'duo',duo:{sourceId:'source',targetIds:[],events:[]},slots:new Map(),masterChats:[],pipelines:[],localEvents:[]};
+const $=()=>null; const esc=x=>String(x); const fmtTime=x=>x;
+const renderDuoSelects=()=>{}; const renderDuoTargets=()=>{}; const refreshDuoCodexStatus=()=>{};
+const collectDuoEvents=()=>[]; const renderDuoSide=()=>{};
+%s
+renderDuo();
+""" % render
+    subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
 def test_cli_preview_and_history_contract():
     html = (Path(__file__).resolve().parents[1] / "master/static/index.html").read_text()
