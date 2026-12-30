@@ -422,6 +422,7 @@ class HubState:
         self.slots: dict[str, dict[str, Any]] = {}
         self.pty_states = {}
         self.pty_buffers = {}
+        self.pty_raw_buffers = {}
         self.pty_seq = {}
         self.dashboard_clients: set[WebSocket] = set()
         self.command_approvals: dict[str, dict[str, Any]] = {}
@@ -436,7 +437,7 @@ class HubState:
         public["recommended_backend"] = _recommended_backend(rows)
         # Read-only PTY summary lets the dashboard render live tags immediately.
         info = dict(self.pty_states.get(slot.get("slot_id"), {"status": "stopped", "session_id": None}))
-        public["pty_status"] = {"status": info.get("status", "stopped"), "session_id": info.get("session_id"), "transport": info.get("transport"), "backend": info.get("backend"), "error": info.get("error")}
+        public["pty_status"] = {"status": info.get("status", "stopped"), "session_id": info.get("session_id"), "transport": info.get("transport"), "backend": info.get("backend"), "error": info.get("error"), "cwd": info.get("cwd", ""), "branch": info.get("branch", "")}
         if not slot.get("manual_backend"):
             _set_backend(public, public["recommended_backend"] or slot.get("default_backend") or _requested_backend(slot))
         if slot.get("logs"):
@@ -743,6 +744,7 @@ class HubState:
             text = msg.get("text", data)
             if not isinstance(data, str) or not isinstance(text, str):
                 return
+            self.pty_raw_buffers[slot_id] = (self.pty_raw_buffers.get(slot_id, b"") + data.encode("utf8", "ignore"))[-131072:]
             self.pty_buffers[slot_id] = (self.pty_buffers.get(slot_id, b"") + text.encode())[-65536:]
             event.update(data=data, text=text, ts=msg.get("ts", time.time()))
         else:
@@ -1748,6 +1750,7 @@ async def pty_status(slot_id: str):
         raise HTTPException(404, "unknown slot")
     info = state.pty_states.get(slot_id, {"status": "stopped", "session_id": None})
     return {"pty_state": info, "buffered_output": state.pty_buffers.get(slot_id, b"").decode("utf8", "ignore"),
+            "buffered_raw": state.pty_raw_buffers.get(slot_id, b"").decode("utf8", "ignore"),
             "seq": state.pty_seq.get(slot_id, 0)}
 
 
@@ -1773,6 +1776,7 @@ async def pty_start(slot_id: str, request: Request, payload: dict[str, Any]):
                 status="starting", cwd="", exit_code=None)
     state.pty_states[slot_id] = info
     state.pty_buffers[slot_id] = b""
+    state.pty_raw_buffers[slot_id] = b""
     try:
         return await _send_terminal(slot, dict(type="pty_start", session_id=sid, backend=backend,
                                                subdir=subdir, use_worktree=isolate, **size))

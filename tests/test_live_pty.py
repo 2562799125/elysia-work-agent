@@ -194,3 +194,44 @@ def test_global_cli_hub_contract():
     assert "querySelector('[data-cli-output]')" in script
     assert '.pty-live-tag' in html
     assert '"pty_status"' in __import__("inspect").getsource(main.HubState.public_slot)
+
+
+def test_terminal_status_preserves_raw_ansi_and_public_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "pty-raw.db"))
+    monkeypatch.setattr(main, "HUB_TOKEN", "admin")
+    monkeypatch.setattr(main, "state", main.HubState())
+    slot = {"slot_id": "raw-node", "device_id": "raw-device", "status": "idle", "capabilities": ["pty"],
+            "effective_backends": [], "workspace": str(tmp_path)}
+    main.state.slots["raw-node"] = slot
+    main.state.pty_states["raw-node"] = {"status": "running", "session_id": "sid", "cwd": str(tmp_path), "branch": "feature/raw"}
+    main.state.pty_buffers["raw-node"] = "green text".encode()
+    main.state.pty_raw_buffers["raw-node"] = b"\x1b[32mgreen text\x1b[0m"
+    with TestClient(main.app) as client:
+        client.headers.update({"Authorization": "Bearer admin"})
+        payload = client.get("/api/slots/raw-node/pty/status").json()
+        assert payload["buffered_raw"] == "\x1b[32mgreen text\x1b[0m"
+        assert payload["buffered_output"] == "green text"
+    public = main.state.public_slot(slot)
+    assert public["pty_status"]["cwd"] == str(tmp_path)
+    assert public["pty_status"]["branch"] == "feature/raw"
+
+
+def test_xterm_vendor_assets_are_served():
+    with TestClient(main.app) as client:
+        for asset in ("xterm.css", "xterm.js", "xterm-addon-fit.js"):
+            response = client.get(f"/static/vendor/{asset}")
+            assert response.status_code == 200
+            assert response.content
+
+
+def test_cli_hub_xterm_contract():
+    html = (Path(__file__).resolve().parents[1] / "master" / "static" / "index.html").read_text()
+    for needle in (
+        '<link rel="stylesheet" href="/static/vendor/xterm.css">',
+        '<script src="/static/vendor/xterm.js"></script>',
+        '<script src="/static/vendor/xterm-addon-fit.js"></script>',
+        "window.Terminal", "FitAddon", "ResizeObserver", "pty/resize", "真终端", "精简文字",
+        "data-cli-key", "data-cli-input", "rows=\"2\"", "cli-branch", "cli-template-popover",
+        "检查当前测试失败原因并修复", "总结当前改动并说明风险", "继续完成上一步任务",
+    ):
+        assert needle in html
