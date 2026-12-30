@@ -1,12 +1,14 @@
 """SQLite persistence for pipelines, subtasks, logs, reviews, tasks and API providers."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sqlite3
 import threading
 import time
 import uuid
+import zlib
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -17,6 +19,23 @@ DEFAULT_PATH = Path(__file__).resolve().parent / "data" / "master.db"
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+
+
+def _pack_pty_output(value, limit):
+    # Keep repetitive terminal redraws compact and binary control bytes safe in SQL dumps.
+    if not value:
+        return value
+    data = zlib.compress(value[-limit:].encode("utf8"), level=1)
+    return "zlib:" + base64.b64encode(data).decode("ascii")
+
+
+def _pty_record(row):
+    record = dict(row)
+    for key in ("output_text", "output_raw"):
+        value = record.get(key)
+        if value and value.startswith("zlib:"):
+            record[key] = zlib.decompress(base64.b64decode(value[5:])).decode("utf8")
+    return record
 
 
 class Database:
@@ -40,6 +59,14 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS pty_sessions (
+                    session_id TEXT PRIMARY KEY, slot_id TEXT NOT NULL, backend TEXT,
+                    status TEXT, cwd TEXT, branch TEXT, transport TEXT, exit_code INTEGER,
+                    error TEXT, output_text TEXT DEFAULT '', output_raw TEXT DEFAULT '',
+                    created_at REAL, updated_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS pty_slot_updated ON pty_sessions(slot_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS pty_updated ON pty_sessions(updated_at DESC);
                 CREATE TABLE IF NOT EXISTS devices (
                     device_id TEXT PRIMARY KEY, slot_id TEXT UNIQUE NOT NULL,
                     host_name TEXT, worker_version TEXT,
@@ -298,6 +325,51 @@ class Database:
                 status='rolled_back',updated_at=? WHERE slot_id=? AND plugin_id=? RETURNING *""",
                 (previous["name"], _json(previous["permissions"]), time.time(), slot_id, plugin_id)).fetchone()
             return self._record_plugin(conn, row, "plugin_rollback", operator)
+
+    def upsert_pty_session(self, info, output_text=None, output_raw=None):
+        now = time.time()
+        values = {key: info.get(key) for key in (
+            "session_id", "slot_id", "backend", "status", "cwd", "branch", "transport",
+            "exit_code", "error")}
+        values.update(created_at=info.get("created_at", now), updated_at=info.get("updated_at", now),
+                      text=_pack_pty_output(output_text, 65536),
+                      raw=_pack_pty_output(output_raw, 131072))
+        with self._lock, self._connect() as conn:
+            conn.execute("""
+                INSERT INTO pty_sessions (session_id, slot_id, backend, status, cwd, branch,
+                    transport, exit_code, error, created_at, updated_at, output_text, output_raw)
+                VALUES (:session_id, :slot_id, :backend, :status, :cwd, :branch, :transport,
+                    :exit_code, :error, :created_at, :updated_at, COALESCE(:text,''), COALESCE(:raw,''))
+                ON CONFLICT(session_id) DO UPDATE SET
+                    backend=excluded.backend, status=excluded.status, cwd=excluded.cwd,
+                    branch=excluded.branch, transport=excluded.transport, exit_code=excluded.exit_code,
+                    error=excluded.error, updated_at=excluded.updated_at,
+                    output_text=COALESCE(:text, output_text), output_raw=COALESCE(:raw, output_raw)
+            """, values)
+
+    def get_pty_session(self, session_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pty_sessions WHERE session_id=?", (session_id,)).fetchone()
+            return _pty_record(row) if row else None
+
+    def list_pty_sessions(self, slot_id=None, limit=50, *, include_output=False) -> list[dict]:
+        columns = "*" if include_output else (
+            "session_id, slot_id, backend, status, cwd, branch, transport, exit_code, "
+            "error, created_at, updated_at")
+        sql = f"SELECT {columns} FROM pty_sessions"
+        params = []
+        if slot_id is not None:
+            sql += " WHERE slot_id=?"
+            params.append(slot_id)
+        with self._connect() as conn:
+            return [_pty_record(row) for row in conn.execute(
+                sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", (*params, limit))]
+
+    def stop_stale_pty_sessions(self):
+        # A fresh HubState has no attached PTYs. Preserve the last activity ordering.
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE pty_sessions SET status='stopped', error='Worker 已断开' "
+                         "WHERE status IN ('starting','running')")
 
     def audit(self, event, device_id=None, slot_id=None, task_id=None, risk=None, detail=None, operator='operator'):
         with self._lock, self._connect() as conn:

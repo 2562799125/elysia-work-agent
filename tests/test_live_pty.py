@@ -75,6 +75,7 @@ def test_worker_pty(tmp_path, monkeypatch):
 
 
 def test_terminal_api(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_MAX_PTY_PER_SLOT", "1")
     monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "pty.db"))
     monkeypatch.setattr(main, "HUB_TOKEN", "admin")
     monkeypatch.setattr(main, "state", main.HubState())
@@ -235,3 +236,119 @@ def test_cli_hub_xterm_contract():
         "检查当前测试失败原因并修复", "总结当前改动并说明风险", "继续完成上一步任务",
     ):
         assert needle in html
+
+
+def test_worker_concurrent_worktrees_and_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_MAX_PTY_PER_SLOT", "2")
+    argv = [sys.executable, "-u", "-c", "input()"]
+    monkeypatch.setattr(pty_manager, "commands", lambda: {"cli:codex": argv})
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-qm", "init"], cwd=tmp_path, check=True)
+
+    async def run():
+        worker = WorkerClient(workspace=tmp_path)
+        events = []
+
+        async def send(event):
+            events.append(event)
+
+        worker.send = send
+        try:
+            for sid in ("one", "one", "two", "three"):
+                await worker.handle(dict(type="pty_start", session_id=sid, backend="cli:codex",
+                                         subdir="", use_worktree=True))
+            assert set(worker.pty.sessions) == {"one", "two"}
+            assert events[1]["error"] and events[1]["status"] == "running"
+            assert events[-1]["session_id"] == "three" and events[-1]["status"] == "failed"
+            for sid in worker.pty.sessions:
+                info = worker.pty.status(sid)
+                assert info["branch"] == f"agent/pty-{sid}"
+                assert Path(info["cwd"]).name == f"pty-{sid}"
+        finally:
+            await worker.stop()
+
+    asyncio.run(run())
+
+
+def test_multiple_terminal_routes_and_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_MAX_PTY_PER_SLOT", "2")
+    monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "multi.db"))
+    monkeypatch.setattr(main, "HUB_TOKEN", "admin")
+    hub = main.HubState()
+    monkeypatch.setattr(main, "state", hub)
+    url = "/api/slots/node/pty/"
+    with TestClient(main.app) as client:
+        assert client.get("/api/pty/sessions").status_code == 401
+        client.headers.update({"Authorization": "Bearer admin"})
+        with client.websocket_connect("/ws/worker") as worker:
+            worker.send_json(dict(type="register", device_id="node", slot_id="node", capabilities=["pty"],
+                                  agent_backends=[dict(id="cli:codex", available=True, installed=True)]))
+            assert worker.receive_json()["type"] == "registered"
+            with client.websocket_connect("/ws/dashboard") as dash:
+                assert dash.receive_json()["type"] == "snapshot"
+
+                def emit(sid, kind="pty_state", **fields):
+                    worker.send_json(dict(type=kind, session_id=sid, **fields))
+                    assert dash.receive_json()["session_id"] == sid
+
+                def start():
+                    sid = client.post(url + "start", json={}).json()["session_id"]
+                    assert worker.receive_json()["session_id"] == sid
+                    return sid
+
+                a, b = start(), start()
+                assert client.post(url + "start", json={}).status_code == 409
+                for sid in (a, b):
+                    emit(sid, status="running", cwd="/tmp/" + sid, branch="agent/" + sid, transport="pty")
+                assert hub.public_slot(hub.slots["node"])["pty_status"]["active_count"] == 2
+                for sid in (b, a):
+                    emit(sid, "pty_output", data="\x1b[32m" + sid, text=sid)
+                    data = client.get(url + "status", params={"session_id": sid}).json()
+                    assert data["buffered_output"] == sid and data["seq"] == 2
+                    assert client.post(url + "input", json=dict(session_id=sid, data="x")).is_success
+                    assert worker.receive_json()["session_id"] == sid
+                assert client.get(url + "status").json()["buffered_output"] == b
+                assert client.post(url + "resize", json=dict(session_id=a, cols=80, rows=25)).is_success
+                assert worker.receive_json()["session_id"] == a
+                assert client.post(url + "stop", json=dict(session_id=b)).is_success
+                assert worker.receive_json()["session_id"] == b
+                emit(b, status="stopped", exit_code=0)
+                assert hub.public_slot(hub.slots["node"])["pty_status"]["active_count"] == 1
+                assert client.post(url + "input", json=dict(data="x")).is_success
+                assert worker.receive_json()["session_id"] == a
+                assert client.post(url + "input", json=dict(session_id=b, data="x")).status_code == 409
+                hub.pty_flush_at["node", a] -= 2.1
+                emit(a, "pty_output", data=" more")
+                assert hub.db.get_pty_session(a)["output_text"] == a + " more"
+                emit(a, "pty_output", data=" tail")
+                assert hub.db.get_pty_session(a)["output_text"] == a + " more"
+                c = start()
+        for sid in (a, c):
+            assert hub.db.get_pty_session(sid)["error"] == "Worker 已断开"
+        hub.db.upsert_pty_session(dict(slot_id="other", session_id="stale", status="running"))
+        monkeypatch.setattr(main, "state", main.HubState())
+        rows = client.get(url + "sessions").json()["sessions"]
+        assert {r["session_id"] for r in rows} == {a, b, c}
+        assert all("output_raw" not in r and "output_text" not in r for r in rows)
+        rows = client.get("/api/pty/sessions").json()["sessions"]
+        assert {r["session_id"] for r in rows} == {a, b, c, "stale"}
+        assert all(r["status"] == "stopped" for r in rows)
+        assert client.get(url + "status", params={"session_id": "stale"}).status_code == 404
+        assert client.get(url + "status").json()["pty_state"]["session_id"] == c
+        data = client.get(url + "status", params={"session_id": a}).json()
+        assert data["buffered_output"] == a + " more tail"
+        assert data["buffered_raw"] == "\x1b[32m" + a + " more tail"
+        assert data["pty_state"]["branch"] == "agent/" + a
+        assert data["pty_state"]["cwd"] == "/tmp/" + a
+
+
+def test_pty_db_output_limits_and_metadata_update(tmp_path):
+    db = main.Database(tmp_path / "history.db")
+    info = dict(slot_id="node", session_id="sid", status="running")
+    db.upsert_pty_session(info, "a" + "界" * 65536, "b" + "x" * 131072)
+    db.upsert_pty_session(dict(info, status="stopped"))
+    record = db.get_pty_session("sid")
+    assert record["status"] == "stopped"
+    assert record["output_text"] == "界" * 65536
+    assert record["output_raw"] == "x" * 131072

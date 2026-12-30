@@ -409,6 +409,7 @@ class HubOrchestrator(Orchestrator):
                    for r in slot["effective_backends"])
 
 
+PTY_ACTIVE = ("starting", "running")
 PTY_BACKENDS = {"cli:" + name for name in CLI_NAMES}
 
 
@@ -420,6 +421,12 @@ class HubState:
         # compatible with the legacy API_KEYS/API_BASE_URL fallback.
         self.pool = KeyPool(db=self.db, keys=API_KEYS, base_url=API_BASE_URL, cooldown_seconds=60.0)
         self.slots: dict[str, dict[str, Any]] = {}
+        self.db.stop_stale_pty_sessions()
+        self.pty_sessions: dict[str, dict[str, dict]] = {}
+        self.pty_session_buffers: dict[tuple[str, str], bytes] = {}
+        self.pty_session_raw_buffers: dict[tuple[str, str], bytes] = {}
+        self.pty_session_seq: dict[tuple[str, str], int] = {}
+        self.pty_flush_at: dict[tuple[str, str], float] = {}
         self.pty_states = {}
         self.pty_buffers = {}
         self.pty_raw_buffers = {}
@@ -438,6 +445,7 @@ class HubState:
         # Read-only PTY summary lets the dashboard render live tags immediately.
         info = dict(self.pty_states.get(slot.get("slot_id"), {"status": "stopped", "session_id": None}))
         public["pty_status"] = {"status": info.get("status", "stopped"), "session_id": info.get("session_id"), "transport": info.get("transport"), "backend": info.get("backend"), "error": info.get("error"), "cwd": info.get("cwd", ""), "branch": info.get("branch", "")}
+        public["pty_status"]["active_count"] = self.active_pty_count(slot.get("slot_id"))
         if not slot.get("manual_backend"):
             _set_backend(public, public["recommended_backend"] or slot.get("default_backend") or _requested_backend(slot))
         if slot.get("logs"):
@@ -732,35 +740,86 @@ class HubState:
         await ws.send_json({"type": "error", "error": f"unknown message type: {kind}"})
         return registered
 
-    async def _terminal_event(self, slot_id, msg):
-        current = self.pty_states.get(slot_id)
-        if (not current or current["session_id"] != msg.get("session_id")
-                or current["status"] not in ("starting", "running")):
+    def active_pty_count(self, slot_id):
+        sessions = self.pty_sessions.get(slot_id)
+        if not sessions:
+            return int(self.pty_states.get(slot_id, {}).get("status") in PTY_ACTIVE)
+        return sum(info["status"] in PTY_ACTIVE for info in sessions.values())
+
+    def _mirror_pty(self, slot_id, info):
+        # Keep legacy controls on the newest active session even when a sibling emits output.
+        sessions = self.pty_sessions[slot_id]
+        latest = next((item for item in reversed(sessions.values()) if item["status"] in PTY_ACTIVE), info)
+        key = slot_id, latest["session_id"]
+        self.pty_states[slot_id] = latest
+        self.pty_buffers[slot_id] = self.pty_session_buffers[key]
+        self.pty_raw_buffers[slot_id] = self.pty_session_raw_buffers[key]
+        self.pty_seq[slot_id] = self.pty_session_seq[key]
+
+    def _trim_pty_history(self, slot_id):
+        # Older completed sessions remain available through SQLite.
+        sessions = self.pty_sessions[slot_id]
+        if len(sessions) <= 50:
             return
-        seq = self.pty_seq.get(slot_id, 0) + 1
-        event = dict(type=msg["type"], slot_id=slot_id, session_id=current["session_id"], seq=seq)
+        finished = sorted((info for info in sessions.values() if info["status"] not in PTY_ACTIVE),
+                          key=lambda info: info["updated_at"], reverse=True)
+        for info in finished[50:]:
+            sid = info["session_id"]
+            del sessions[sid]
+            for cache in (self.pty_session_buffers, self.pty_session_raw_buffers,
+                          self.pty_session_seq, self.pty_flush_at):
+                cache.pop((slot_id, sid), None)
+
+    def _persist_pty(self, key, info):
+        self.db.upsert_pty_session(info, self.pty_session_buffers[key].decode("utf8", "ignore"),
+                                   self.pty_session_raw_buffers[key].decode("utf8", "ignore"))
+
+    async def _terminal_event(self, slot_id, msg):
+        sid = msg.get("session_id")
+        if not isinstance(sid, str):
+            return
+        current = self.pty_sessions.get(slot_id, {}).get(sid)
+        if not current or current["status"] not in PTY_ACTIVE:
+            return
+        key = slot_id, sid
+        seq = self.pty_session_seq[key] + 1
+        event = dict(type=msg["type"], slot_id=slot_id, session_id=sid, seq=seq)
         if msg["type"] == "pty_output":
             data = msg.get("data", "")
             text = msg.get("text", data)
             if not isinstance(data, str) or not isinstance(text, str):
                 return
-            self.pty_raw_buffers[slot_id] = (self.pty_raw_buffers.get(slot_id, b"") + data.encode("utf8", "ignore"))[-131072:]
-            self.pty_buffers[slot_id] = (self.pty_buffers.get(slot_id, b"") + text.encode())[-65536:]
+            self.pty_session_raw_buffers[key] = (self.pty_session_raw_buffers[key] + data.encode("utf8", "ignore"))[-131072:]
+            self.pty_session_buffers[key] = (self.pty_session_buffers[key] + text.encode("utf8", "ignore"))[-65536:]
             event.update(data=data, text=text, ts=msg.get("ts", time.time()))
         else:
             if msg.get("status") not in ("running", "failed", "stopped"):
                 return
-            event.update(backend=current["backend"], status=msg["status"], exit_code=msg.get("exit_code"))
-            for key in ("cwd", "branch", "error", "transport"):
-                event[key] = str(msg.get(key) or "")[:4096]
-            self.pty_states[slot_id] = event
-        self.pty_seq[slot_id] = seq
+            code = msg.get("exit_code")
+            event.update(backend=current["backend"], status=msg["status"],
+                         exit_code=code if type(code) is int and -(2**63) <= code < 2**63 else None)
+            for name in ("cwd", "branch", "error", "transport"):
+                event[name] = str(msg.get(name, current.get(name)) or "")[:4096]
+            current.update(event)
+            event["active_count"] = self.active_pty_count(slot_id)
+        current["updated_at"] = time.time()
+        self.pty_session_seq[key] = seq
+        self._mirror_pty(slot_id, current)
+        now = time.monotonic()
+        if msg["type"] == "pty_state":
+            self._persist_pty(key, current)
+            if current["status"] not in PTY_ACTIVE:
+                self._trim_pty_history(slot_id)
+        elif key not in self.pty_flush_at or now - self.pty_flush_at[key] >= 2.0:
+            self._persist_pty(key, current)
+            self.pty_flush_at[key] = now
         await self.broadcast(event)
 
     async def _terminal_offline(self, slot_id):
-        if slot_id in self.pty_states:
-            await self._terminal_event(slot_id, dict(self.pty_states[slot_id], type="pty_state",
-                                                     status="stopped", error="Worker 已断开"))
+        for info in list(self.pty_sessions.get(slot_id, {}).values()):
+            if info["status"] in PTY_ACTIVE:
+                await self._terminal_event(slot_id, dict(info, type="pty_state",
+                                                         status="stopped", error="Worker 已断开"))
 
     async def disconnect_worker(self, ws: WebSocket, registered: Optional[str]) -> None:
         if not registered:
@@ -1744,14 +1803,41 @@ async def _send_terminal(slot, event):
     return {"ok": True, "session_id": event["session_id"]}
 
 
+@app.get("/api/pty/sessions", dependencies=[Depends(require_token)])
+@app.get("/api/slots/{slot_id}/pty/sessions", dependencies=[Depends(require_token)])
+async def pty_sessions(slot_id: Optional[str] = None):
+    rows = {row["session_id"]: row for row in state.db.list_pty_sessions(slot_id)}
+    for node, sessions in state.pty_sessions.items():
+        if slot_id is None or node == slot_id:
+            rows.update((sid, info) for sid, info in sessions.items() if info["status"] in PTY_ACTIVE)
+    return {"sessions": sorted(rows.values(), key=lambda row: row["updated_at"], reverse=True)}
+
+
 @app.get("/api/slots/{slot_id}/pty/status", dependencies=[Depends(require_token)])
-async def pty_status(slot_id: str):
-    if slot_id not in state.slots:
-        raise HTTPException(404, "unknown slot")
-    info = state.pty_states.get(slot_id, {"status": "stopped", "session_id": None})
-    return {"pty_state": info, "buffered_output": state.pty_buffers.get(slot_id, b"").decode("utf8", "ignore"),
-            "buffered_raw": state.pty_raw_buffers.get(slot_id, b"").decode("utf8", "ignore"),
-            "seq": state.pty_seq.get(slot_id, 0)}
+async def pty_status(slot_id: str, session_id: Optional[str] = None):
+    latest = state.pty_states.get(slot_id)
+    if latest and (session_id is None or session_id == latest["session_id"]):
+        return {"pty_state": latest, "buffered_output": state.pty_buffers.get(slot_id, b"").decode("utf8", "ignore"),
+                "buffered_raw": state.pty_raw_buffers.get(slot_id, b"").decode("utf8", "ignore"),
+                "seq": state.pty_seq.get(slot_id, 0)}
+    info = state.pty_sessions.get(slot_id, {}).get(session_id)
+    if info:
+        key = slot_id, session_id
+        return {"pty_state": info, "buffered_output": state.pty_session_buffers[key].decode("utf8", "ignore"),
+                "buffered_raw": state.pty_session_raw_buffers[key].decode("utf8", "ignore"),
+                "seq": state.pty_session_seq[key]}
+    if session_id is None:
+        recent = state.db.list_pty_sessions(slot_id, limit=1, include_output=True)
+        row = recent[0] if recent else None
+    else:
+        row = state.db.get_pty_session(session_id)
+    if row and row["slot_id"] == slot_id:
+        return {"buffered_output": row.pop("output_text"), "buffered_raw": row.pop("output_raw"),
+                "pty_state": dict(row, type="pty_state"), "seq": 0}
+    if session_id is not None or slot_id not in state.slots:
+        raise HTTPException(404, "unknown session or slot")
+    return {"pty_state": {"status": "stopped", "session_id": None},
+            "buffered_output": "", "buffered_raw": "", "seq": 0}
 
 
 @app.post("/api/slots/{slot_id}/pty/start", dependencies=[Depends(require_token)])
@@ -1762,8 +1848,9 @@ async def pty_start(slot_id: str, request: Request, payload: dict[str, Any]):
     backend = payload.get("backend") or next(iter(choices), "")
     if backend not in choices and not (backend == "shell" and slot.get("pty_shell") is True):
         raise HTTPException(400, "PTY 后端不可用")
-    if state.pty_states.get(slot_id, {}).get("status") in ("running", "starting"):
-        raise HTTPException(409, "已有活跃会话")
+    max_pty = max(1, min(8, int(os.getenv("AGENT_MAX_PTY_PER_SLOT", "4"))))
+    if state.active_pty_count(slot_id) >= max_pty:
+        raise HTTPException(409, f"该节点最多同时运行 {max_pty} 个会话")
     subdir = payload.get("subdir", "")
     isolate = payload.get("use_worktree", True)
     if not isinstance(subdir, str) or len(subdir) > 4096 or type(isolate) is not bool:
@@ -1774,23 +1861,28 @@ async def pty_start(slot_id: str, request: Request, payload: dict[str, Any]):
                    operator=plugin_operator(request))
     info = dict(type="pty_state", slot_id=slot_id, session_id=sid, backend=backend,
                 status="starting", cwd="", exit_code=None)
-    state.pty_states[slot_id] = info
-    state.pty_buffers[slot_id] = b""
-    state.pty_raw_buffers[slot_id] = b""
+    info["created_at"] = info["updated_at"] = time.time()
+    key = slot_id, sid
+    state.db.upsert_pty_session(info)
+    state.pty_sessions.setdefault(slot_id, {})[sid] = info
+    state.pty_session_buffers[key] = state.pty_session_raw_buffers[key] = b""
+    state.pty_session_seq[key] = 0
+    state._mirror_pty(slot_id, info)
     try:
         return await _send_terminal(slot, dict(type="pty_start", session_id=sid, backend=backend,
                                                subdir=subdir, use_worktree=isolate, **size))
     except HTTPException:
-        info["status"] = "failed"
+        await state._terminal_event(slot_id, dict(info, status="failed", error="Worker 已断开"))
         raise
 
 
 async def _pty_control(slot_id, payload, kind, request=None, **fields):
     slot = _terminal_slot(slot_id)
     info = state.pty_states.get(slot_id, {})
-    sid = info.get("session_id")
-    if (not sid or payload.get("session_id", sid) != sid or
-            not (info["status"] == "running" or kind == "pty_stop" and info["status"] == "starting")):
+    sid = payload.get("session_id", info.get("session_id"))
+    if isinstance(sid, str) and sid != info.get("session_id"):
+        info = state.pty_sessions.get(slot_id, {}).get(sid, {})
+    if not isinstance(sid, str) or not sid or info.get("status") not in PTY_ACTIVE:
         raise HTTPException(409, "没有匹配的活跃会话")
     if kind == "pty_stop":
         state.db.audit(kind, slot.get("device_id"), slot_id, sid, detail=info["backend"],

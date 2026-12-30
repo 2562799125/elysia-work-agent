@@ -357,7 +357,9 @@ class WorkerClient:
         backend = message.get("backend", "")
         try:
             if kind == "pty_start":
-                if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sid or "") or self.pty.sessions:
+                max_pty = max(1, min(8, int(os.getenv("AGENT_MAX_PTY_PER_SLOT", "4"))))
+                if (not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sid or "")
+                        or sid in self.pty.sessions or len(self.pty.sessions) >= max_pty):
                     raise ValueError("invalid or active session")
                 argv = pty_manager.commands().get(backend)
                 if not argv:
