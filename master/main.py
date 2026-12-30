@@ -434,6 +434,9 @@ class HubState:
         public["effective_backends"] = rows
         public["pty_backends"] = sorted(PTY_BACKENDS)
         public["recommended_backend"] = _recommended_backend(rows)
+        # Read-only PTY summary lets the dashboard render live tags immediately.
+        info = dict(self.pty_states.get(slot.get("slot_id"), {"status": "stopped", "session_id": None}))
+        public["pty_status"] = {"status": info.get("status", "stopped"), "session_id": info.get("session_id"), "transport": info.get("transport"), "backend": info.get("backend"), "error": info.get("error")}
         if not slot.get("manual_backend"):
             _set_backend(public, public["recommended_backend"] or slot.get("default_backend") or _requested_backend(slot))
         if slot.get("logs"):

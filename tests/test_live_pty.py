@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -171,3 +172,25 @@ while True:
         assert not worker.pty.sessions
 
     asyncio.run(run())
+
+
+def test_global_cli_hub_contract():
+    html = (Path(__file__).resolve().parents[1] / "master" / "static" / "index.html").read_text()
+    assert 'id="globalModeSwitch"' in html
+    assert 'id="cliHubView"' in html
+    assert 'id="cliHubGrid"' in html
+    assert 'id="cliBroadcastForm"' in html
+    assert 'const ptyMap=new Map()' in html
+    script = html.split('<script>', 1)[1].split('</script>', 1)[0]
+    assert '#ptyModes' not in script and '#desktopMode' not in script and '#ptyMode' not in script
+    assert "$('#cliStartAll').onclick" in script
+    assert "$('#cliStopAll').onclick" in script
+    assert ".map(c=>c.dataset.cliCard)" in script
+    assert "$('#switchCliShortcut').onclick" in script
+    shortcut = script.split("$('#switchCliShortcut').onclick", 1)[1].split('};', 1)[0]
+    assert 'hydratePtyStatuses()' in shortcut
+    workspace = script.split('function renderWorkspace(){', 1)[1].split('function renderSlots', 1)[0]
+    assert 'hydratePtyStatuses()' not in workspace
+    assert "querySelector('[data-cli-output]')" in script
+    assert '.pty-live-tag' in html
+    assert '"pty_status"' in __import__("inspect").getsource(main.HubState.public_slot)
