@@ -181,6 +181,16 @@ def test_global_cli_hub_contract():
     assert 'id="cliHubView"' in html
     assert 'id="cliHubGrid"' in html
     assert 'id="cliBroadcastForm"' in html
+    assert 'id="duoViewBtn"' in html
+    assert 'id="duoView"' in html
+    assert 'id="duoSourceSelect"' in html
+    assert 'id="duoTargetSelect"' in html
+    assert 'id="duoComposeForm"' in html
+    assert "viewMode:localStorage.getItem('agentWorkbenchView')||'duo'" in html
+    assert html.index('id="cliBroadcastForm"') < html.index('id="cliHubGrid"')
+    for needle in ('id="cliTargetChips"', 'id="cliAutoStart"', '全选可用', '仅 Mac', '仅 Windows', '仅运行中', 'id="cliBroadcastInput"'):
+        assert needle in html
+    assert '<textarea id="cliBroadcastInput"' in html and 'rows="2"' in html
     assert 'const ptyMap=new Map()' in html
     script = html.split('<script>', 1)[1].split('</script>', 1)[0]
     assert '#ptyModes' not in script and '#desktopMode' not in script and '#ptyMode' not in script
