@@ -180,6 +180,9 @@ def test_global_cli_hub_contract():
     assert 'id="globalModeSwitch"' in html
     assert 'id="cliHubView"' in html
     assert 'id="cliHubGrid"' in html
+    assert 'body.cli-mode #sidebar{display:none!important}' in html and 'id="cliNeedsBadge"' in html
+    assert 'id="cliChatSidebar" class="master-chat-list" hidden' in html and 'agentWorkbenchChatRail' in html
+    assert '.cli-card.compact' in html and 'data-cli-toggle-expand' in html
     assert 'id="cliBroadcastForm"' in html
     assert 'id="duoViewBtn"' in html
     assert 'id="duoView"' in html
