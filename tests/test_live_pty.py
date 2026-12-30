@@ -189,16 +189,22 @@ def test_global_cli_hub_contract():
     assert "viewMode:localStorage.getItem('agentWorkbenchView')||'duo'" in html
     hub = html.split('id="cliHubView"', 1)[1].split('id="gridView"', 1)[0]
     hero = hub.split('id="cliHeroCard"', 1)[1].split('id="cliHubToolbar"', 1)[0]
-    tabs = hero.split('id="cliHeroTabs"', 1)[1].split('</div>', 1)[0]
-    assert 'data-cli-hero="fleet"' in tabs and '集合指令台' in tabs
-    assert 'data-cli-hero="chat"' in tabs and '总控对话' in tabs
-    assert 'id="chatView"' in hero and html.count('id="chatView"') == 1
-    assert 'masterChatViewBtn' not in html
+    assert html.count('id="cliHeroCard"') == 1
+    for obsolete in ('cliHeroTabs', 'data-cli-hero', 'agentWorkbenchCliHero', 'state.cliHero',
+                     'masterChatCompose', 'masterChatInput', 'masterChatViewBtn'):
+        assert obsolete not in html
+    for control in ('cliChatSidebar', 'toggleChatRail', 'newMasterChat', 'masterChatList',
+                    'masterChatMessages', 'masterChatBrain', 'openBrainApp', 'cliPipelineRow',
+                    'masterChatRepo', 'masterChatSlot', 'masterChatDispatch'):
+        assert f'id="{control}"' in hero
+    assert html.count('id="cliBroadcastForm"') == 1
+    form = hero.split('id="cliBroadcastForm"', 1)[1].split('</form>', 1)[0]
     assert hub.index('id="cliBroadcastForm"') < hub.index('id="cliHubGrid"')
-    assert html.count('.cli-broadcast{') == 1
-    for needle in ('id="cliTargetChips"', 'id="cliAutoStart"', '全选可用', '仅 Mac', '仅 Windows', '仅运行中', 'id="cliBroadcastInput"'):
-        assert needle in html
-    assert '<textarea id="cliBroadcastInput"' in html and 'rows="2"' in html
+    for needle in ('id="cliTargetChips"', 'id="cliAutoStart" checked', '全选可用', '仅 Mac',
+                   '仅 Windows', '仅运行中', '清空', 'id="cliPlanBtn"', '聊规划', '直发选中 CLI',
+                   '<textarea id="cliBroadcastInput" rows="2"'):
+        assert needle in form
+    assert '一键填到输入框' in html
     assert 'const ptyMap=new Map()' in html
     script = html.split('<script>', 1)[1].split('</script>', 1)[0]
     assert '#ptyModes' not in script and '#desktopMode' not in script and '#ptyMode' not in script
@@ -208,13 +214,12 @@ def test_global_cli_hub_contract():
     migration = script.split("if(state.viewMode==='chat'){", 1)[1].split('}', 1)[0]
     assert "state.viewMode='duo'" in migration
     assert "localStorage.setItem('agentWorkbenchView','duo')" in migration
-    assert "localStorage.getItem('agentWorkbenchCliHero')" in script
-    assert "localStorage.setItem('agentWorkbenchCliHero',state.cliHero)" in script
     assert "$('#switchCliShortcut').onclick=()=>setGlobalMode('cli')" in script
     assert "if(mode==='cli')refreshCliHub()" in script
     refresh = script.split('function refreshCliHub(){', 1)[1].split('}', 1)[0]
+    assert "if(state.globalMode==='cli')refreshCliHub()" in script
     assert 'hydratePtyStatuses()' in refresh
-    assert "if(state.cliHero==='chat')loadMasterChats()" in refresh
+    assert "loadMasterChats()" in refresh
     workspace = script.split('function renderWorkspace(){', 1)[1].split('function renderSlots', 1)[0]
     assert 'hydratePtyStatuses()' not in workspace
     assert "querySelector('[data-cli-output]')" in script
