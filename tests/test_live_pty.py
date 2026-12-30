@@ -624,6 +624,10 @@ def test_starry_white_batch_b_contract():
     assert "alert('暂无可用 CLI')" not in html
     script = html.split('<script>',1)[1].split('</script>',1)[0]
     assert 'function filterCommandItems' in script and 'function buildCommandItems' in script
+    assert 'rv=$("#remoteView");if(rv)rv.hidden=true' in script
+    assert '<div id="pipelineBody" class="pipeline-list" hidden>' in html
+    assert 'renderPipelines();' in script
+    assert 'border:0' in html and 'flex:0 0 auto' in html
     if shutil.which('node'):
         subprocess.run(['node','--check','/dev/stdin'],input=script,text=True,check=True)
 
