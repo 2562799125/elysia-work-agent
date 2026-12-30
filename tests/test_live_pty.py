@@ -187,7 +187,15 @@ def test_global_cli_hub_contract():
     assert 'id="duoTargetSelect"' in html
     assert 'id="duoComposeForm"' in html
     assert "viewMode:localStorage.getItem('agentWorkbenchView')||'duo'" in html
-    assert html.index('id="cliBroadcastForm"') < html.index('id="cliHubGrid"')
+    hub = html.split('id="cliHubView"', 1)[1].split('id="gridView"', 1)[0]
+    hero = hub.split('id="cliHeroCard"', 1)[1].split('id="cliHubToolbar"', 1)[0]
+    tabs = hero.split('id="cliHeroTabs"', 1)[1].split('</div>', 1)[0]
+    assert 'data-cli-hero="fleet"' in tabs and '集合指令台' in tabs
+    assert 'data-cli-hero="chat"' in tabs and '总控对话' in tabs
+    assert 'id="chatView"' in hero and html.count('id="chatView"') == 1
+    assert 'masterChatViewBtn' not in html
+    assert hub.index('id="cliBroadcastForm"') < hub.index('id="cliHubGrid"')
+    assert html.count('.cli-broadcast{') == 1
     for needle in ('id="cliTargetChips"', 'id="cliAutoStart"', '全选可用', '仅 Mac', '仅 Windows', '仅运行中', 'id="cliBroadcastInput"'):
         assert needle in html
     assert '<textarea id="cliBroadcastInput"' in html and 'rows="2"' in html
@@ -197,9 +205,16 @@ def test_global_cli_hub_contract():
     assert "$('#cliStartAll').onclick" in script
     assert "$('#cliStopAll').onclick" in script
     assert ".map(c=>c.dataset.cliCard)" in script
-    assert "$('#switchCliShortcut').onclick" in script
-    shortcut = script.split("$('#switchCliShortcut').onclick", 1)[1].split('};', 1)[0]
-    assert 'hydratePtyStatuses()' in shortcut
+    migration = script.split("if(state.viewMode==='chat'){", 1)[1].split('}', 1)[0]
+    assert "state.viewMode='duo'" in migration
+    assert "localStorage.setItem('agentWorkbenchView','duo')" in migration
+    assert "localStorage.getItem('agentWorkbenchCliHero')" in script
+    assert "localStorage.setItem('agentWorkbenchCliHero',state.cliHero)" in script
+    assert "$('#switchCliShortcut').onclick=()=>setGlobalMode('cli')" in script
+    assert "if(mode==='cli')refreshCliHub()" in script
+    refresh = script.split('function refreshCliHub(){', 1)[1].split('}', 1)[0]
+    assert 'hydratePtyStatuses()' in refresh
+    assert "if(state.cliHero==='chat')loadMasterChats()" in refresh
     workspace = script.split('function renderWorkspace(){', 1)[1].split('function renderSlots', 1)[0]
     assert 'hydratePtyStatuses()' not in workspace
     assert "querySelector('[data-cli-output]')" in script
