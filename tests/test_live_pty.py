@@ -13,6 +13,27 @@ from worker import agent_runner, pty_manager
 from worker.worker import WorkerClient
 
 
+def test_cli_project_picker_contract_and_chat_cwd(tmp_path, monkeypatch):
+    html = Path("master/static/index.html").read_text()
+    assert 'id="cliProjectSelect"' in html and 'id="cliProjectRefresh"' in html
+    assert "agentWorkbenchCliProject" in html and "/api/slots/${encodeURIComponent(slots[0].slot_id)}/dirs" in html
+    assert "subdir:($('#cliProjectSelect')?.value||$('#cliSubdir')?.value||'').trim()" in html
+    monkeypatch.setenv("LOCAL_WORKSPACE", str(tmp_path))
+    project = tmp_path / "project"
+    project.mkdir()
+    assert main._resolve_chat_cwd("project") == str(project.resolve())
+    with pytest.raises(main.HTTPException) as exc:
+        main._resolve_chat_cwd("../outside")
+    assert exc.value.status_code == 400
+
+
+def test_worker_list_dirs_rpc_contract(tmp_path):
+    source = Path("worker/worker.py").read_text()
+    for name in ("list_dirs", "list_dirs_req", "node_modules", ".agent_worktrees"):
+        assert name in source
+    assert "cwd escapes WORKSPACE_ROOT" in source
+
+
 def test_interactive_terminal(tmp_path, monkeypatch):
     argv = [sys.executable, "-u", "-c", """
 import os

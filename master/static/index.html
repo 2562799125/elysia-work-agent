@@ -366,6 +366,7 @@
                 <span id="masterChatSession" class="note">已就绪 · Codex</span>
                 <button id="toggleChatRail" type="button" aria-controls="cliChatSidebar" aria-expanded="true">会话</button>
                 <select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option><option value="agy">Antigravity CLI (agy)</option></select>
+                <select id="cliProjectSelect" aria-label="项目文件夹" title="选择工作区项目文件夹（同时作用于聊规划和直发 CLI；含未跟踪数据请在终端工具栏取消勾选 Worktree 隔离）"><option value="">工作区根目录</option></select><button id="cliProjectRefresh" type="button" title="刷新项目文件夹">↻</button>
                 <button id="toggleCliGrid" type="button" aria-controls="cliHubToolbar" aria-expanded="false">展开终端</button>
                 <button id="togglePipeline" type="button" aria-controls="cliPipelineRow" aria-expanded="false">流水线</button>
               </div>
@@ -1504,7 +1505,20 @@
     if(!state.selectedMasterChat)renderMasterChat();
     hydratePtyStatuses();
     loadMasterChats();
+    loadCliProjects();
   }
+  function syncCliProject(value){const v=String(value||'').trim();$('#cliSubdir').value=v;localStorage.setItem('agentWorkbenchCliProject',v);const select=$('#cliProjectSelect');if(select&&select.value!==v)select.value=[...select.options].some(o=>o.value===v)?v:''}
+  async function loadCliProjects(){
+    const select=$('#cliProjectSelect');if(!select||!state.token)return;
+    const saved=localStorage.getItem('agentWorkbenchCliProject')||$('#cliSubdir')?.value||'';
+    const slots=[...state.slots.values()].filter(s=>s.status!=='offline'&&s.capabilities?.includes('list_dirs')).sort((a,b)=>{const am=/mac/i.test(a.slot_id||'')?0:1,bm=/mac/i.test(b.slot_id||'')?0:1;return am-bm});
+    if(!slots.length)return;
+    try{const d=await api(`/api/slots/${encodeURIComponent(slots[0].slot_id)}/dirs`);select.replaceChildren(new Option('工作区根目录',''),...(d.dirs||[]).map(x=>new Option((x.is_git?'⎇ ':'')+x.name,x.path)));syncCliProject(saved)}catch{}
+  }
+  $('#cliProjectSelect').onchange=e=>syncCliProject(e.target.value);
+  $('#cliProjectRefresh').onclick=loadCliProjects;
+  $('#cliSubdir').onchange=e=>syncCliProject(e.target.value);
+  syncCliProject(localStorage.getItem('agentWorkbenchCliProject')||'');
   function setGlobalMode(mode){
     state.globalMode=mode;
     localStorage.setItem('agentWorkbenchGlobalMode',mode);
@@ -1548,7 +1562,7 @@
     state.thinkingChats.set(id,chat.brain);
     renderMasterChat();
     try{
-      const d=await api(`/api/chats/${encodeURIComponent(id)}/messages`,{method:'POST',body:JSON.stringify({content})});
+      const d=await api(`/api/chats/${encodeURIComponent(id)}/messages`,{method:'POST',body:JSON.stringify({content,subdir:($('#cliProjectSelect')?.value||$('#cliSubdir')?.value||'').trim()})});
       if(cliInput.value===draft)cliInput.value='';
       const current=state.selectedMasterChat;
       if(current?.chat_id===id){

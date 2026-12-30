@@ -102,7 +102,7 @@ class WorkerClient:
             "type": "register",
             "device_id": self.device_id,
             "worker_version": "1.1.0",
-            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker", "git_diff"]
+            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker", "git_diff", "list_dirs"]
                             + (["pty"] if self.pty else []),
             "pty_shell": bool(self.pty and os.getenv("AGENT_PTY_ALLOW_SHELL") == "1"),
             "plugin_versions": {item["id"]: item.get("version", "") for item in plugins},
@@ -472,6 +472,20 @@ class WorkerClient:
             kind = message.get("type")
             if kind == "git_diff_req":
                 reply.update(ok=True, **await asyncio.to_thread(self._git_diff_rpc, cwd))
+            elif kind == "list_dirs_req":
+                target = self._rpc_cwd(message.get("subdir") or "")
+                workspace = self.workspace.resolve()
+                dirs = []
+                for entry in target.iterdir():
+                    if not entry.is_dir() or entry.name.startswith(".") or entry.name in {"node_modules", "__pycache__", ".venv", ".agent_worktrees"}:
+                        continue
+                    try:
+                        entry.resolve().relative_to(workspace)
+                    except ValueError:
+                        continue
+                    dirs.append({"name": entry.name, "path": entry.resolve().relative_to(workspace).as_posix(), "is_git": (entry / ".git").exists()})
+                dirs.sort(key=lambda item: item["name"].casefold())
+                reply.update(ok=True, root=str(self.workspace), cwd=str(target), dirs=dirs[:100])
             elif kind == "worktree_merge_req":
                 reply.update(await asyncio.to_thread(self._worktree_merge_rpc, cwd, message.get("branch", "")))
             elif kind == "worktree_cleanup_req":
@@ -513,7 +527,7 @@ class WorkerClient:
 
     async def handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
-        if kind in ("git_diff_req", "worktree_merge_req", "worktree_cleanup_req"):
+        if kind in ("git_diff_req", "worktree_merge_req", "worktree_cleanup_req", "list_dirs_req"):
             await self._handle_rpc(message)
             return
         if self.pty and kind in ("pty_start", "pty_input", "pty_resize", "pty_stop"):

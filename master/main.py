@@ -1202,7 +1202,7 @@ async def _push_chat_message(chat_id: str, role: str, content: str, brain: str) 
     return msg
 
 
-async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str) -> None:
+async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: str | None = None) -> None:
     reply_text = ""
     role = "assistant"
     try:
@@ -1228,6 +1228,7 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str) -> None
                     raise RuntimeError("未检测到本机 codex CLI，且 codex-pc MCP 暂不可用")
                 proc = await asyncio.create_subprocess_exec(
                     codex_bin, "exec", "-s", "read-only", prompt,
+                    cwd=cwd,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
@@ -1243,6 +1244,7 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str) -> None
             proc = await asyncio.create_subprocess_exec(
                 agy_bin, "-p", prompt, "--mode", "plan", "--output-format", "text",
                 "--print-timeout", "120s",
+                cwd=cwd,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
@@ -1256,6 +1258,7 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str) -> None
                 raise RuntimeError("未检测到本机 gemini CLI")
             proc = await asyncio.create_subprocess_exec(
                 gemini_bin, "-p", prompt,
+                cwd=cwd,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
@@ -1287,7 +1290,8 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
         response["status"] = "waiting_bridge"
         response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
     elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini", "agy"}:
-        asyncio.create_task(_auto_reply_master_chat(chat_id, chat["brain"], content))
+        chat_cwd = _resolve_chat_cwd(payload.get("subdir"))
+        asyncio.create_task(_auto_reply_master_chat(chat_id, chat["brain"], content, cwd=chat_cwd))
         response["status"] = "auto_replying"
     return response
 
@@ -1842,11 +1846,26 @@ def _terminal_slot(slot_id):
     return slot
 
 
-async def _slot_rpc(slot, payload: dict[str, Any], timeout: float = 12.0) -> dict[str, Any]:
+def _resolve_chat_cwd(subdir: str | None) -> str | None:
+    base_root = Path(os.getenv("LOCAL_WORKSPACE") or os.getenv("WORKSPACE_ROOT") or ROOT.parent).expanduser().resolve()
+    if not subdir:
+        return str(base_root) if base_root.is_dir() else None
+    target = (base_root / str(subdir)).resolve()
+    try:
+        target.relative_to(base_root)
+    except ValueError as exc:
+        raise HTTPException(400, "invalid subdir") from exc
+    if not target.is_dir():
+        raise HTTPException(404, "subdir not found")
+    return str(target)
+
+
+async def _slot_rpc(slot, payload: dict[str, Any], timeout: float = 12.0, required_cap: str = "git_diff") -> dict[str, Any]:
     if not slot.get("ws") or slot.get("status") == "offline":
         raise HTTPException(409, "Worker 离线")
-    if "git_diff" not in slot.get("capabilities", []):
-        raise HTTPException(409, "该节点暂不支持实时 Diff，请先同步 worker")
+    if required_cap not in slot.get("capabilities", []):
+        detail = "该节点暂不支持目录扫描，请先同步 worker" if required_cap == "list_dirs" else "该节点暂不支持实时 Diff，请先同步 worker"
+        raise HTTPException(409, detail)
     request_id = uuid.uuid4().hex
     future = asyncio.get_running_loop().create_future()
     future.slot_id = slot.get("slot_id")
@@ -1872,6 +1891,14 @@ async def _slot_rpc(slot, payload: dict[str, Any], timeout: float = 12.0) -> dic
             raise HTTPException(409, detail=detail)
         raise HTTPException(400, detail=reply.get("error", "Worker RPC 失败"))
     return reply
+
+
+@app.get("/api/slots/{slot_id}/dirs", dependencies=[Depends(require_token)])
+async def list_slot_dirs(slot_id: str, subdir: str = ""):
+    slot = state.slots.get(slot_id)
+    if not slot:
+        raise HTTPException(404, "unknown slot")
+    return await _slot_rpc(slot, {"type": "list_dirs_req", "subdir": subdir}, required_cap="list_dirs")
 
 
 def _pty_context(slot_id: str, session_id: str | None):
