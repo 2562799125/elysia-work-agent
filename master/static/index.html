@@ -187,14 +187,26 @@
     .cli-needs-dot{color:#d97706}
     .cli-split .cli-card{min-height:fit-content;min-width:0}
     .cli-card-head{flex-wrap:wrap}.cli-card-foot textarea{min-width:0}
-    #cliHeroCard{display:flex;flex:none;min-width:0;height:clamp(300px,40vh,340px);gap:10px;color:#17263d}
-    #cliChatSidebar{flex:0 0 166px;min-width:0;padding:10px}
-    #masterChatList{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+    #cliHeroCard{display:flex;flex:none;min-width:0;height:310px;min-height:260px;gap:10px;color:#17263d;transition:height .22s ease,flex .22s ease}
+    #cliHubView.grid-closed #cliHeroCard{flex:1;height:100%;min-height:0}
+    #cliChatSidebar{flex:0 0 220px;min-width:0;padding:10px}
+    #masterChatList{flex:1;min-height:0;overflow:auto;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+    #toggleCliGridSide{width:100%;margin-top:auto;display:flex;justify-content:center;align-items:center;gap:7px;border-radius:999px!important;background:#f8fafc!important;color:#496682!important}
+    #toggleCliGridSide[data-running=true]{color:#047857!important;background:#ecfdf5!important;border-color:#a7f3d0!important}
     #cliHeroCard .master-chat-main{flex:1;min-width:0;padding:9px 12px}
     #cliHeroCard .master-chat-head{padding-bottom:7px;overflow-x:auto;white-space:nowrap}
     #cliHeroCard .master-chat-head button,#cliBroadcastForm button,#masterChatMessages button{border:1px solid #d4dfed;background:#fff;color:#36516e;border-radius:7px;padding:6px 9px;font-size:11px;white-space:nowrap}
     #cliHeroCard button:hover,#cliHeroCard button[aria-expanded=true]{background:#eff6ff;color:#1d4ed8}
-    #masterChatMessages{min-height:0;overflow-wrap:anywhere;padding:7px 0}
+    #masterChatMessages{min-height:0;overflow-wrap:anywhere;padding:14px 0;flex:1}
+    .cli-welcome{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;color:#334155}
+    .cli-welcome h2{margin:0 0 9px;font-size:clamp(20px,2vw,27px);font-weight:560;letter-spacing:-.025em;color:#23344c}
+    .cli-welcome p{margin:0;color:#7a8798;font-size:12px;line-height:1.7}
+    .cli-starters{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:22px}
+    #masterChatMessages .cli-starters button{margin:0;padding:8px 12px;border-radius:999px;background:#fff;color:#526982;box-shadow:0 2px 8px #3752780a}
+    .cli-welcome + .master-chat-bubble{margin-top:8px}
+    #toggleCliGrid{display:inline-flex;align-items:center;gap:6px;border-radius:999px!important;background:#f8fafc!important;color:#496682!important}
+    #toggleCliGrid[data-running=true]{color:#047857!important;background:#ecfdf5!important;border-color:#a7f3d0!important}
+    .cli-grid-count{font-size:10px;color:#047857}
     #masterChatMessages button{margin-left:10px;padding:2px 6px;color:#1d4ed8}
     .cli-receipt{background:#f3f8ff;color:#496682;font-size:11px;border-radius:8px;padding:6px 10px;margin-bottom:6px}
     #cliPipelineRow{margin:0 0 6px}
@@ -215,6 +227,8 @@
     }
     #cliHubToolbar [data-cli-cols]{padding:0 7px;height:26px;border:none}
     .cli-split{display:flex;min-height:0;flex:1;overflow:auto}
+    #cliHubView.grid-closed #cliHubToolbar,#cliHubView.grid-closed .cli-split{display:none!important}
+    #cliHubView:not(.grid-closed) #cliHubToolbar,#cliHubView:not(.grid-closed) .cli-split{display:flex}
     .cli-split .cli-hub-grid{min-width:min(310px,100%);grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));padding:2px}
     .cli-split .cli-hub-grid.manual{grid-template-columns:repeat(var(--cli-cols),minmax(300px,1fr))}
     .cli-split .cli-hub-grid.single{grid-template-columns:minmax(0,1fr)}
@@ -340,18 +354,20 @@
           <section class="duo-panel duo-center"><div class="duo-panel-head"><strong>双端实时交流流水</strong><span class="duo-badge">实时</span></div><div id="duoTimeline" class="duo-timeline"><div class="duo-empty">等待双端事件</div></div><form id="duoComposeForm" class="duo-compose"><input id="duoComposeInput" required maxlength="8000" placeholder="输入要传递的消息或指令"><button type="submit" data-duo-send="source">发送给源端</button><button type="submit" data-duo-send="target">派发给目标桌面端</button></form><div id="duoComposeStatus" class="duo-status" role="status"></div></section>
           <section class="duo-panel duo-right"><div class="duo-panel-head"><strong>执行端桌面端</strong><select id="duoTargetSelect" aria-label="选择执行端"></select></div><div id="duoTargetMeta" class="duo-panel-meta"><span class="duo-dot"></span><span>等待槽位</span><span class="duo-badge">—</span></div><button id="duoRefreshStatus" class="duo-open" type="button">刷新状态</button><div id="duoTargetLogs" class="duo-log"><div class="duo-empty">选择执行端后加载日志</div></div></section>
         </div>
-        <div id="cliHubView" class="cli-hub-view" hidden>
+        <div id="cliHubView" class="cli-hub-view grid-closed" hidden>
           <section id="cliHeroCard" aria-label="统一总控指令台">
-            <aside id="cliChatSidebar" class="master-chat-list" hidden>
+            <aside id="cliChatSidebar" class="master-chat-list">
               <button id="newMasterChat" type="button">＋ 新对话</button>
               <div id="masterChatList"></div>
+              <button id="toggleCliGridSide" type="button" aria-controls="cliHubToolbar" aria-expanded="false">终端网格 · 0/0</button>
             </aside>
             <section class="master-chat-main">
               <div class="master-chat-head">
                 <strong id="masterChatTitle">统一总控指令台</strong>
                 <span id="masterChatSession" class="note">已就绪 · Codex</span>
-                <button id="toggleChatRail" type="button" aria-controls="cliChatSidebar" aria-expanded="false">会话</button>
+                <button id="toggleChatRail" type="button" aria-controls="cliChatSidebar" aria-expanded="true">会话</button>
                 <select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option><option value="agy">Antigravity CLI (agy)</option></select>
+                <button id="toggleCliGrid" type="button" aria-controls="cliHubToolbar" aria-expanded="false">展开终端</button>
                 <button id="togglePipeline" type="button" aria-controls="cliPipelineRow" aria-expanded="false">流水线</button>
               </div>
               <div id="masterChatMessages" class="master-chat-messages"></div>
@@ -544,7 +560,9 @@
 (()=>{
   const $=(s,r=document)=>r.querySelector(s);
   const $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
-  const state={token:localStorage.getItem('agentWorkbenchToken')||'',ws:null,globalMode:localStorage.getItem('agentWorkbenchGlobalMode')||'desktop',slots:new Map(),pipelines:new Map(),providers:[],approvals:[],backends:[],selectedSlotId:null,selectedPlannerSlot:localStorage.getItem('agentWorkbenchPlannerSlot')||'',selectedPipelineId:null,viewMode:localStorage.getItem('agentWorkbenchView')||'duo',slotLogMode:new Map(),focusLogMode:'structured',masterChats:[],selectedMasterChat:null,thinkingChats:new Map(),duo:{sourceId:'',targetId:'',events:[],lastLoad:0,loading:false}};
+  const state={
+    cliGridOpen: localStorage.getItem('agentWorkbenchCliGridOpen') === 'true',
+    token:localStorage.getItem('agentWorkbenchToken')||'',ws:null,globalMode:localStorage.getItem('agentWorkbenchGlobalMode')||'desktop',slots:new Map(),pipelines:new Map(),providers:[],approvals:[],backends:[],selectedSlotId:null,selectedPlannerSlot:localStorage.getItem('agentWorkbenchPlannerSlot')||'',selectedPipelineId:null,viewMode:localStorage.getItem('agentWorkbenchView')||'duo',slotLogMode:new Map(),focusLogMode:'structured',masterChats:[],selectedMasterChat:null,thinkingChats:new Map(),duo:{sourceId:'',targetId:'',events:[],lastLoad:0,loading:false}};
   if(state.viewMode==='chat'){
     state.viewMode='duo';
     localStorage.setItem('agentWorkbenchView','duo');
@@ -650,14 +668,23 @@
     const thinkingHtml=thinkingBrain?`<div class="thinking-bubble"><span>${esc(brainDisplay(thinkingBrain))} 正在思考</span><span class="thinking-dots"><i></i><i></i><i></i></span></div>`:'';
     const box=$('#masterChatMessages');
     const notice=desktop?'<div id="cliDesktopChatNotice" class="note">该会话属于桌面端 Antigravity，请切换到「桌面端联动 → 双端交流」继续对话；你仍可将下方消息直发选中 CLI，或新建 Codex CLI 会话。</div>':'';
-    box.innerHTML=timeline.join('')+thinkingHtml+notice||'<div class="needs-empty">暂无消息</div>';
+    box.innerHTML=timeline.join('')+thinkingHtml+notice||`
+      <div class="cli-welcome">
+        <h2>今天想让哪台电脑帮你做什么？</h2>
+        <p>选择右上角 CLI 大脑聊规划，或勾选目标节点直接下发给实时终端</p>
+        <div class="cli-starters">
+          <button type="button" data-cli-starter="检查当前项目测试">检查当前项目测试</button>
+          <button type="button" data-cli-starter="查看 Git 状态与改动">查看 Git 状态与改动</button>
+          <button type="button" data-cli-starter="总结各节点当前状态">总结各节点当前状态</button>
+        </div>
+      </div>`;
     box.scrollTop=box.scrollHeight;
   }
   const cliInput=$('#cliBroadcastInput');
   $('#masterChatMessages').onclick=e=>{
-    const button=e.target.closest('[data-fill-plan]');
+    const button=e.target.closest('[data-cli-starter],[data-fill-plan]');
     if(!button)return;
-    cliInput.value=state.selectedMasterChat.messages[button.dataset.fillPlan].content;
+    cliInput.value=button.dataset.cliStarter??state.selectedMasterChat.messages[button.dataset.fillPlan].content;
     cliInput.focus();
   };
   $('#masterChatBrain').onchange=()=>{
@@ -735,6 +762,7 @@
     ptyMap.get(t.id).active=t.info.session_id;
     state.selectedSlotId=t.id;
     $('#switchCliShortcut').click();
+    setCliGridOpen(true, false);
     const card=$(`[data-cli-card="${CSS.escape(t.id)}"]`);
     card?.scrollIntoView({block:'nearest'});
     (card?.querySelector('[data-cli-input]')||card?.querySelector('[data-cli-key]'))?.focus();
@@ -870,13 +898,39 @@
   }
   function renderCliTargetChips(){const box=$('#cliTargetChips');if(!box)return;const slots=[...state.slots.values()].filter(s=>s.capabilities?.includes('pty')&&s.status!=='offline');box.innerHTML=slots.length?slots.map(s=>{const t=ptyInfoFor(s),on=ptyGroup(s).checked;const tone=t.info?.status==='running'?'online':t.info?.status==='starting'?'busy':'offline';return `<button type="button" class="cli-target-chip ${on?'active':''}" data-cli-target="${esc(s.slot_id)}"><span class="duo-dot ${tone}"></span>${esc(s.slot_id)} · ${esc(cliStatusText(t.info))}</button>`}).join(''):'<span class="cli-broadcast-status">暂无在线 PTY 节点</span>'}
   function toggleCliTarget(id,value){const slot=state.slots.get(id);if(!slot)return;ptyGroup(slot).checked=value;const card=document.querySelector(`[data-cli-card="${CSS.escape(id)}"]`);const check=card?.querySelector('[data-cli-check]');if(check)check.checked=value;renderCliTargetChips()}
+  function cliGridCounts(slots){
+    const supported=slots.filter(s=>s.capabilities?.includes('pty')&&s.status!=='offline').length;
+    const running=slots.filter(s=>liveTerminals(s).some(t=>t.info.status==='running')).length;
+    return {running,supported};
+  }
+  function syncCliGridButtons(running=null, supported=null){
+    if(running===null||supported===null)({running,supported}=cliGridCounts([...state.slots.values()]));
+    const main=$('#toggleCliGrid'),side=$('#toggleCliGridSide'),open=state.cliGridOpen;
+    const suffix=running>0?' · '+running+' 运行中':'';
+    main.textContent=(open?'收起终端':'展开终端')+suffix;
+    side.textContent=running>0?'终端'+suffix:'终端 · 0/'+supported;
+    for(const button of [main,side]){
+      button.dataset.running=String(running>0);
+      button.setAttribute('aria-expanded',String(open));
+    }
+  }
+  function setCliGridOpen(open, persist=true){
+    state.cliGridOpen=!!open;
+    if(persist)localStorage.setItem('agentWorkbenchCliGridOpen',String(!!open));
+    $('#cliHubView').classList.toggle('grid-closed',!open);
+    syncCliGridButtons();
+    if(open)requestAnimationFrame(()=>refitVisibleTerminals(true));
+  }
   function renderCliHub(){const hub=$('#cliHubView');if(!hub)return;renderCliTargetChips();const slots=[...state.slots.values()],grid=$('#cliHubGrid'),single=grid.dataset.layout==='single';grid.classList.toggle('single',single);const selected=slots.find(s=>s.slot_id===state.selectedSlotId),visible=single?(selected?[selected]:slots.slice(0,1)):slots;const existing=[...grid.querySelectorAll('[data-cli-card]')].map(x=>x.dataset.cliCard);const ids=slots.map(x=>x.slot_id);if(existing.join('|')!==ids.join('|')){grid.innerHTML=slots.length?slots.map(cliCard).join(''):'<div class="cli-muted">暂无在线 Worker 槽位</div>';}
     slots.forEach(s=>{
       renderCliCard(s.slot_id);
       const card=grid.querySelector(`[data-cli-card="${CSS.escape(s.slot_id)}"]`);
       if(card)card.hidden=single&&!visible.some(v=>v.slot_id===s.slot_id);
     });
-    const supported=slots.filter(s=>s.capabilities?.includes('pty')&&s.status!=='offline').length,running=slots.filter(s=>liveTerminals(s).some(t=>t.info.status==='running')).length;$('#cliCounter').textContent=`运行中 ${running} / 支持 PTY ${supported} 台`;}
+    const {running,supported}=cliGridCounts(slots);
+    $('#cliCounter').textContent=`运行中 ${running} / 支持 PTY ${supported} 台`;
+    syncCliGridButtons(running, supported);
+  }
   async function cliPost(id,action,body={},target){
     const slot=state.slots.get(id),group=ptyGroup(slot),t=target||ptyInfoFor(slot);
     if(action==='input'){
@@ -916,14 +970,15 @@
   function diffLines(raw){let file='',line=0;return String(raw||'').split('\n').map((text,i)=>{if(text.startsWith('+++ b/'))file=text.slice(6);if(text.startsWith('@@')){const m=text.match(/\+(\d+)/);if(m)line=Number(m[1]);return {text,line:0,file,kind:'hunk',key:'h'+i};}const item={text,line:line||0,file,kind:text.startsWith('+')?'add':text.startsWith('-')?'del':'ctx',key:'l'+i};if(line)line++;return item;});}
   const splitter=$('.cli-resizer'),split=$('.cli-split'),preview=$('#cliPreviewDrawer');
   let layoutTimer;
+  function refitVisibleTerminals(runningOnly=false){
+    for(const group of ptyMap.values()){
+      const t=group.sessions.get(group.active);
+      if(t?.host?.getClientRects().length&&(!runningOnly||t.info.status==='running'))sendPtyResize(t,true);
+    }
+  }
   function resizeVisible(){
     clearTimeout(layoutTimer);
-    layoutTimer=setTimeout(()=>{
-      for(const group of ptyMap.values()){
-        const t=group.sessions.get(group.active);
-        if(t?.host?.getClientRects().length)sendPtyResize(t,true);
-      }
-    },160);
+    layoutTimer=setTimeout(refitVisibleTerminals,160);
   }
   function setColumns(value){
     if(!['1','2','3'].includes(value))value='auto';
@@ -1156,6 +1211,7 @@
     if(!value)return;
     const ids=[...state.slots.values()].filter(s=>s.capabilities?.includes('pty')&&s.status!=='offline'&&ptyGroup(s).checked).map(s=>s.slot_id);
     if(!ids.length){status.textContent='请先选择目标 Agent';return}
+    setCliGridOpen(true, false);
     const chat=state.selectedMasterChat,id=chat?.chat_id;
     const receipts=cliReceipts.get(id)||[];
     cliReceipts.set(id,receipts);
@@ -1415,9 +1471,11 @@
     return show;
   }
   const chatRail=$('#cliChatSidebar'),chatRailButton=$('#toggleChatRail');
-  const savedChatRail=localStorage.getItem('agentWorkbenchChatRail')==='true';
+  const savedChatRail = localStorage.getItem('agentWorkbenchChatRail') !== 'false';
   chatRail.hidden=!savedChatRail;chatRailButton.setAttribute('aria-expanded',String(savedChatRail));
   chatRailButton.onclick=()=>{const open=chatRail.hidden;chatRail.hidden=!open;chatRailButton.setAttribute('aria-expanded',String(open));localStorage.setItem('agentWorkbenchChatRail',String(open));};
+  setCliGridOpen(state.cliGridOpen, false);
+  $('#toggleCliGrid').onclick=$('#toggleCliGridSide').onclick=()=>setCliGridOpen(!state.cliGridOpen);
   bindPanel($('#togglePipeline'),$('#cliPipelineRow'));
   const menu=$('#cliTemplateMenu');
   const templateButton=$('#cliBroadcastForm [data-cli-template]');
@@ -1440,6 +1498,7 @@
     if(e.key==='Escape')showTemplates(false);
   });
   function refreshCliHub(){
+    if(!state.selectedMasterChat)renderMasterChat();
     hydratePtyStatuses();
     loadMasterChats();
   }

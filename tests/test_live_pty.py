@@ -178,10 +178,16 @@ while True:
 def test_global_cli_hub_contract():
     html = (Path(__file__).resolve().parents[1] / "master" / "static" / "index.html").read_text()
     assert 'id="globalModeSwitch"' in html
-    assert 'id="cliHubView"' in html
+    assert 'id="cliHubView" class="cli-hub-view grid-closed" hidden' in html
     assert 'id="cliHubGrid"' in html
     assert 'body.cli-mode #sidebar{display:none!important}' in html and 'id="cliNeedsBadge"' in html
-    assert 'id="cliChatSidebar" class="master-chat-list" hidden' in html and 'agentWorkbenchChatRail' in html
+    assert 'id="cliChatSidebar" class="master-chat-list">' in html
+    assert 'aria-controls="cliChatSidebar" aria-expanded="true"' in html
+    assert "localStorage.getItem('agentWorkbenchChatRail') !== 'false'" in html
+    assert "localStorage.getItem('agentWorkbenchCliGridOpen') === 'true'" in html
+    assert '今天想让哪台电脑帮你做什么？' in html
+    for starter in ('检查当前项目测试', '查看 Git 状态与改动', '总结各节点当前状态'):
+        assert f'data-cli-starter="{starter}"' in html
     assert '.cli-card.compact' in html and 'data-cli-toggle-expand' in html
     assert 'id="cliBroadcastForm"' in html
     assert 'id="duoViewBtn"' in html
@@ -211,7 +217,7 @@ def test_global_cli_hub_contract():
                      'masterChatCompose', 'masterChatInput', 'masterChatViewBtn'):
         assert obsolete not in html
     for control in ('cliChatSidebar', 'toggleChatRail', 'newMasterChat', 'masterChatList',
-                    'masterChatMessages', 'masterChatBrain', 'cliPipelineRow',
+                    'masterChatMessages', 'masterChatBrain', 'toggleCliGrid', 'toggleCliGridSide', 'cliPipelineRow',
                     'masterChatRepo', 'masterChatSlot', 'masterChatDispatch'):
         assert f'id="{control}"' in hero
     assert html.count('id="cliBroadcastForm"') == 1
