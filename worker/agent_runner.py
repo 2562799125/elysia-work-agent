@@ -280,10 +280,10 @@ class AgentRunner:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def isolated_cwd(self, subdir: str | os.PathLike[str], isolation_id: str) -> Path:
+    def isolated_cwd(self, subdir: str | os.PathLike[str], isolation_id: str, *, require_branch: bool = False) -> Path:
         """Create a per-subtask worktree or directory under WORKSPACE_ROOT."""
         source = self.safe_cwd(subdir)
-        if source != self.workspace_root:
+        if source != self.workspace_root and not require_branch:
             self._ensure_git_repo(source)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", isolation_id)[:120] or "task"
         target = self.workspace_root / ".agent_worktrees" / safe_id
@@ -313,6 +313,8 @@ class AgentRunner:
                 return target
         except (OSError, subprocess.SubprocessError):
             pass
+        if require_branch:
+            raise WorkspaceSecurityError("无法创建独立 Git 分支，请检查仓库权限和 HEAD")
         # A non-Git workspace still gets an isolated copy. The original source
         # remains untouched while the Agent edits and tests this directory.
         if target.exists():

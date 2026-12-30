@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from worker.plugin_loader import PLUGIN_ID_RE
+from worker.pty_manager import CLI_NAMES
 
 try:
     from .db import Database
@@ -408,6 +409,9 @@ class HubOrchestrator(Orchestrator):
                    for r in slot["effective_backends"])
 
 
+PTY_BACKENDS = {"cli:" + name for name in CLI_NAMES}
+
+
 class HubState:
     def __init__(self) -> None:
         self.db = Database(DB_PATH)
@@ -416,6 +420,9 @@ class HubState:
         # compatible with the legacy API_KEYS/API_BASE_URL fallback.
         self.pool = KeyPool(db=self.db, keys=API_KEYS, base_url=API_BASE_URL, cooldown_seconds=60.0)
         self.slots: dict[str, dict[str, Any]] = {}
+        self.pty_states = {}
+        self.pty_buffers = {}
+        self.pty_seq = {}
         self.dashboard_clients: set[WebSocket] = set()
         self.command_approvals: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
@@ -425,6 +432,7 @@ class HubState:
         public = {k: v for k, v in slot.items() if k not in {"ws", "logs", "peer_host"}}
         rows = effective_backends(slot, self.pool.status())
         public["effective_backends"] = rows
+        public["pty_backends"] = sorted(PTY_BACKENDS)
         public["recommended_backend"] = _recommended_backend(rows)
         if not slot.get("manual_backend"):
             _set_backend(public, public["recommended_backend"] or slot.get("default_backend") or _requested_backend(slot))
@@ -638,6 +646,7 @@ class HubState:
                         await old["ws"].close(code=4002, reason="slot replaced")
                     except Exception:
                         pass
+                await self._terminal_offline(slot_id)
                 slot = old or {"slot_id": slot_id, "logs": deque(maxlen=1000)}
                 agent_backends = msg.get("agent_backends") or []
                 default_backend = backend_from_worker_registration(msg, agent_backends)
@@ -659,6 +668,7 @@ class HubState:
                     "agent_backends": agent_backends,
                     "agent_plugins": msg.get("agent_plugins") or [],
                     "worker_version": msg.get("worker_version", ""),
+                    "pty_shell": msg.get("pty_shell") is True,
                     "capabilities": msg.get("capabilities") or [],
                     "plugin_versions": msg.get("plugin_versions") or {},
                 })
@@ -677,6 +687,9 @@ class HubState:
         if not slot or slot.get("ws") is not ws:
             return registered
         slot["last_seen"] = time.time()
+        if kind in ("pty_output", "pty_state"):
+            await self._terminal_event(registered, msg)
+            return registered
         if kind == "heartbeat":
             self.db.touch_device(slot["device_id"])
             await ws.send_json({"type": "heartbeat_ack", "server_time": iso_now()})
@@ -715,6 +728,35 @@ class HubState:
         await ws.send_json({"type": "error", "error": f"unknown message type: {kind}"})
         return registered
 
+    async def _terminal_event(self, slot_id, msg):
+        current = self.pty_states.get(slot_id)
+        if (not current or current["session_id"] != msg.get("session_id")
+                or current["status"] not in ("starting", "running")):
+            return
+        seq = self.pty_seq.get(slot_id, 0) + 1
+        event = dict(type=msg["type"], slot_id=slot_id, session_id=current["session_id"], seq=seq)
+        if msg["type"] == "pty_output":
+            data = msg.get("data", "")
+            text = msg.get("text", data)
+            if not isinstance(data, str) or not isinstance(text, str):
+                return
+            self.pty_buffers[slot_id] = (self.pty_buffers.get(slot_id, b"") + text.encode())[-65536:]
+            event.update(data=data, text=text, ts=msg.get("ts", time.time()))
+        else:
+            if msg.get("status") not in ("running", "failed", "stopped"):
+                return
+            event.update(backend=current["backend"], status=msg["status"], exit_code=msg.get("exit_code"))
+            for key in ("cwd", "branch", "error", "transport"):
+                event[key] = str(msg.get(key) or "")[:4096]
+            self.pty_states[slot_id] = event
+        self.pty_seq[slot_id] = seq
+        await self.broadcast(event)
+
+    async def _terminal_offline(self, slot_id):
+        if slot_id in self.pty_states:
+            await self._terminal_event(slot_id, dict(self.pty_states[slot_id], type="pty_state",
+                                                     status="stopped", error="Worker 已断开"))
+
     async def disconnect_worker(self, ws: WebSocket, registered: Optional[str]) -> None:
         if not registered:
             return
@@ -728,6 +770,7 @@ class HubState:
             except Exception:
                 pass
         slot.update({"ws": None, "status": "offline", "current_task_id": None, "current_stage": "", "current_command": ""})
+        await self._terminal_offline(registered)
         await self.slot_update(slot)
 
 
@@ -1672,6 +1715,101 @@ async def create_manual_task(payload: dict[str, Any], request: Request) -> dict[
     return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")), request.headers.get("X-Operator", "operator"), payload.get("timeout_seconds"))
 
 
+def _terminal_slot(slot_id):
+    slot = state.slots.get(slot_id)
+    if not slot or not slot.get("ws") or slot.get("status") == "offline":
+        raise HTTPException(409, "Worker 离线")
+    if "pty" not in slot.get("capabilities", []):
+        raise HTTPException(409, "请将 Worker 更新到支持 PTY 的版本")
+    return slot
+
+
+def _terminal_size(payload):
+    size = {k: payload.get(k) for k in ("cols", "rows")}
+    if any(type(n) is not int or not 1 <= n <= 1000 for n in size.values()):
+        raise HTTPException(400, "cols/rows must be integers between 1 and 1000")
+    return size
+
+
+async def _send_terminal(slot, event):
+    try:
+        await slot["ws"].send_text(json.dumps(event, ensure_ascii=False))
+    except Exception as exc:
+        raise HTTPException(409, "PTY Worker 连接已断开") from exc
+    return {"ok": True, "session_id": event["session_id"]}
+
+
+@app.get("/api/slots/{slot_id}/pty/status", dependencies=[Depends(require_token)])
+async def pty_status(slot_id: str):
+    if slot_id not in state.slots:
+        raise HTTPException(404, "unknown slot")
+    info = state.pty_states.get(slot_id, {"status": "stopped", "session_id": None})
+    return {"pty_state": info, "buffered_output": state.pty_buffers.get(slot_id, b"").decode("utf8", "ignore"),
+            "seq": state.pty_seq.get(slot_id, 0)}
+
+
+@app.post("/api/slots/{slot_id}/pty/start", dependencies=[Depends(require_token)])
+async def pty_start(slot_id: str, request: Request, payload: dict[str, Any]):
+    slot = _terminal_slot(slot_id)
+    choices = [r["id"] for r in effective_backends(slot)
+               if r["id"] in PTY_BACKENDS and r.get("installed") and r.get("available")]
+    backend = payload.get("backend") or next(iter(choices), "")
+    if backend not in choices and not (backend == "shell" and slot.get("pty_shell") is True):
+        raise HTTPException(400, "PTY 后端不可用")
+    if state.pty_states.get(slot_id, {}).get("status") in ("running", "starting"):
+        raise HTTPException(409, "已有活跃会话")
+    subdir = payload.get("subdir", "")
+    isolate = payload.get("use_worktree", True)
+    if not isinstance(subdir, str) or len(subdir) > 4096 or type(isolate) is not bool:
+        raise HTTPException(400, "invalid subdir or use_worktree")
+    size = _terminal_size({"cols": 120, "rows": 32, **payload})
+    sid = uuid.uuid4().hex
+    state.db.audit("pty_start", slot.get("device_id"), slot_id, sid, detail=backend,
+                   operator=plugin_operator(request))
+    info = dict(type="pty_state", slot_id=slot_id, session_id=sid, backend=backend,
+                status="starting", cwd="", exit_code=None)
+    state.pty_states[slot_id] = info
+    state.pty_buffers[slot_id] = b""
+    try:
+        return await _send_terminal(slot, dict(type="pty_start", session_id=sid, backend=backend,
+                                               subdir=subdir, use_worktree=isolate, **size))
+    except HTTPException:
+        info["status"] = "failed"
+        raise
+
+
+async def _pty_control(slot_id, payload, kind, request=None, **fields):
+    slot = _terminal_slot(slot_id)
+    info = state.pty_states.get(slot_id, {})
+    sid = info.get("session_id")
+    if (not sid or payload.get("session_id", sid) != sid or
+            not (info["status"] == "running" or kind == "pty_stop" and info["status"] == "starting")):
+        raise HTTPException(409, "没有匹配的活跃会话")
+    if kind == "pty_stop":
+        state.db.audit(kind, slot.get("device_id"), slot_id, sid, detail=info["backend"],
+                       operator=plugin_operator(request))
+    return await _send_terminal(slot, dict(type=kind, session_id=sid, **fields))
+
+
+@app.post("/api/slots/{slot_id}/pty/input", dependencies=[Depends(require_token)])
+async def pty_input(slot_id: str, payload: dict[str, Any]):
+    data = payload.get("data")
+    newline = payload.get("append_newline", False)
+    if not isinstance(data, str) or len(data) > 65536 or type(newline) is not bool:
+        raise HTTPException(400, "invalid terminal input")
+    return await _pty_control(slot_id, payload, "pty_input", data=data + ("\n" if newline else ""))
+
+
+@app.post("/api/slots/{slot_id}/pty/resize", dependencies=[Depends(require_token)])
+async def pty_resize(slot_id: str, payload: dict[str, Any]):
+    return await _pty_control(slot_id, payload, "pty_resize", **_terminal_size(payload))
+
+
+@app.post("/api/slots/{slot_id}/pty/stop", dependencies=[Depends(require_token)])
+async def pty_stop(slot_id: str, request: Request, payload: dict[str, Any]):
+    return await _pty_control(slot_id, payload, "pty_stop", request)
+
+
 @app.post("/api/slots/{slot_id}/command", dependencies=[Depends(require_token)])
 async def slot_command(slot_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
     return await state.dispatch_command(slot_id, payload.get("command", ""), payload.get("subdir", ""), request.headers.get("X-Operator", "operator"), payload.get("timeout_seconds"))
@@ -1774,7 +1912,7 @@ async def slot_sync(slot_id: str) -> dict[str, Any]:
         raise HTTPException(409, "slot is busy")
     worker_dir = ROOT.parent / "worker"
     files: dict[str, str] = {}
-    for name in ("worker.py", "agent_runner.py", "plugin_loader.py"):
+    for name in ("worker.py", "agent_runner.py", "plugin_loader.py", "pty_manager.py"):
         path = worker_dir / name
         if path.is_file():
             files[name] = path.read_text(encoding="utf-8")

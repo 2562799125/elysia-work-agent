@@ -163,6 +163,24 @@
     .master-chat-dispatch-row{display:grid;grid-template-columns:minmax(140px,1fr) minmax(150px,1fr) auto;gap:8px;align-items:center;margin-top:8px}
     .master-chat-dispatch-row input,.master-chat-dispatch-row select{height:34px;border:1px solid #dce3ee;border-radius:8px;background:#fff;color:#1e293b;padding:0 10px;font-size:12px}
     .master-chat-dispatch-btn{height:34px;border:1px solid #2563eb;border-radius:8px;background:#2563eb;color:#fff;padding:0 14px;font-size:12px;font-weight:600;white-space:nowrap}
+      #focusView{display:flex;flex-direction:column;gap:12px}
+    #focusSlot{flex:1;min-height:0;height:auto}
+    #ptyModes{display:flex;align-self:flex-start;border-radius:24px;background:#e9eff7;padding:3px;gap:3px}
+    #ptyModes button{padding:6px 15px;font-size:13px;color:#52657c;border-radius:22px}
+    #ptyModes [aria-pressed=true]{background:white;color:#2258b6;box-shadow:0 1px 5px #1e3a5f20}
+    #ptyPanel{flex:1;min-height:320px;display:flex;flex-direction:column;border:1px solid #dbe4f0;border-radius:16px;background:white;box-shadow:0 6px 24px #37527809;overflow:hidden;color:#334155;font-size:13px}
+    .pty-tools,.pty-meta,#ptyForm{display:flex;align-items:center;gap:9px;padding:14px 16px;flex-wrap:wrap}
+    .pty-tools input:not([type=checkbox]),.pty-tools select,#ptyPanel button{border:1px solid #d6e0ee;border-radius:9px;padding:7px 11px;background:white;color:#334155}
+    #ptyPanel button:hover:enabled{filter:brightness(.96)}
+    #ptyPanel button:disabled{opacity:.48;cursor:not-allowed}
+    #ptyPanel #ptyStart,#ptyPanel #ptySend{background:#2563eb;border-color:#2563eb;color:white}
+    #ptyPanel #ptyStop,#ptyError{color:#be3146}
+    .pty-meta{padding-top:0;font-size:12px;color:#64748b;overflow-wrap:anywhere}
+    #ptyBadge{background:#edf2f7;border-radius:15px;padding:4px 10px}
+    #ptyBadge[data-live=true]{background:#dcfce7;color:#047857}
+    #ptyOutput{flex:1;overflow:auto;min-height:100px;margin:0;padding:18px 20px;background:#f8fafc;color:#192d46;border-block:1px solid #e2e8f0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 ui-monospace,Menlo,Consolas,monospace}
+    #ptyForm{color:#2563eb}#ptyInput{flex:1;min-width:0;padding:8px;color:#1e293b;background:white}
+    .workspace:has(#ptyPanel:not([hidden])) :is(.composer,.workspace-actions,#codexLiveBar){display:none!important}
   </style>
 </head>
 <body style="background:#f6f8fc">
@@ -234,7 +252,28 @@
       </div>
 
       <section class="view-area">
-        <div id="focusView" class="focus-view"><div id="focusSlot" class="focus-slot"><div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div></div></div>
+        <div id="focusView" class="focus-view">
+          <nav id="ptyModes" aria-label="节点交互模式" hidden>
+            <button id="desktopMode" aria-pressed="true">桌面端 / MCP</button>
+            <button id="ptyMode" aria-pressed="false">实时 CLI (PTY)</button>
+          </nav>
+          <section id="ptyPanel" hidden>
+            <div class="pty-tools">
+              <select id="ptyBackend" aria-label="交互式 CLI"></select>
+              <input id="ptySubdir" placeholder="项目子目录（可选）" aria-label="项目子目录">
+              <label><input type="checkbox" id="ptyIsolate" checked> 独立 Worktree 分支</label>
+              <button id="ptyStart">启动会话</button>
+              <button id="ptyInterrupt">Ctrl+C 中断</button>
+              <button id="ptyStop">结束会话</button>
+            </div>
+            <div class="pty-meta"><strong id="ptyBadge"></strong><span id="ptyPath"></span><span id="ptyError" role="alert"></span></div>
+            <pre id="ptyOutput" tabindex="0" aria-label="实时终端输出"></pre>
+            <form id="ptyForm"><span aria-hidden="true">❯</span>
+              <input autocomplete="off" spellcheck="false" id="ptyInput" maxlength="16000" placeholder="输入消息，按 Enter 发送" aria-label="终端输入">
+              <button id="ptySend">发送 ↵</button>
+            </form>
+          </section>
+          <div id="focusSlot" class="focus-slot"><div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div></div></div>
         <div id="gridView" class="grid-view" hidden><div id="slotGrid" class="slot-grid"><div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div></div></div>
         <div id="theaterView" class="theater-view" hidden><section class="topology-card"><div class="topology-head"><strong>协作拓扑</strong><span id="theaterStatus" class="note">选择流水线查看实时状态</span></div><svg class="topology-svg" viewBox="0 0 900 170" role="img" aria-label="Planner 到 Coder 到 Reviewer 的协作拓扑"><path id="edgePlannerCoder" class="topology-edge" d="M260 85 H640"/><path id="edgeCoderReviewer" class="topology-edge" d="M640 85 H260" transform="translate(0 0)"/><g id="topologyPlanner" class="topology-node"><circle cx="150" cy="85" r="20"/><text x="150" y="90">Planner</text></g><g id="topologyCoder" class="topology-node"><circle cx="450" cy="85" r="20"/><text x="450" y="90">Coder</text></g><g id="topologyReviewer" class="topology-node"><circle cx="750" cy="85" r="20"/><text x="750" y="90">Reviewer</text></g></svg></section><section class="chat-card"><div class="topology-head"><strong>Agent 群聊</strong><span class="note">当前流水线消息流</span></div><div id="chatMessages" class="chat-messages"><div class="needs-empty">从左侧选择流水线</div></div><form id="chatForm" class="chat-form"><input id="chatInput" required maxlength="4000" placeholder="给当前流水线发送指令或提问"><button type="submit">发送消息</button></form></section></div>
         <div id="chatView" class="master-chat" hidden><aside class="master-chat-list"><button id="newMasterChat" type="button">＋ 新对话</button><div id="masterChatList"><div class="needs-empty">暂无总控会话</div></div></aside><section class="master-chat-main"><div class="master-chat-head"><strong id="masterChatTitle">总控对话</strong><span id="masterChatSession" class="note">已就绪 · Codex</span><select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option><option value="antigravity">Antigravity</option></select><button id="openBrainApp" type="button" class="open-app-btn">打开软件</button></div><div id="masterChatMessages" class="master-chat-messages"><div class="needs-empty">新建会话开始对话</div></div><form id="masterChatCompose" class="master-chat-compose" action="javascript:void(0)"><input id="masterChatInput" required maxlength="8000" placeholder="输入总控需求"><button type="submit">发送</button></form><div class="master-chat-dispatch-row"><input id="masterChatRepo" placeholder="目标项目目录 (repo_path)"><select id="masterChatSlot" aria-label="目标 Coder 槽位"><option value="">全部在线 Coder</option></select><button id="masterChatDispatch" type="button" class="master-chat-dispatch-btn">派发给电脑执行</button></div></section></div>
@@ -434,7 +473,121 @@
     lastAutoCheckedSlot=slot.slot_id;
     loadCodexPcStatus();
   }
-  function renderWorkspace(){refreshBackendSelectors();renderAgentList();const slot=state.slots.get(state.selectedSlotId);const name=$('#selectedSlotName'),meta=$('#selectedSlotMeta'),backendSelect=$('#workspaceBackendSelect'),kill=$('#focusKill'),wsActions=$('.workspace-actions');if(wsActions)wsActions.hidden=(state.viewMode==='chat'||state.viewMode==='theater');renderCodexLiveBar(slot);$('#focusView').hidden=state.viewMode!=='focus';$('#gridView').hidden=state.viewMode!=='grid';$('#theaterView').hidden=state.viewMode!=='theater';$('#chatView').hidden=state.viewMode!=='chat';if(slot){name.textContent=slot.slot_id;meta.innerHTML=`<span>${esc(slot.host_name||slot.hostname||'未知主机')}</span><span>·</span><span>${esc(slot.role||'general')}</span><span>·</span><span class="meta-path">${esc(slot.workspace||'未设置工作区')}</span>`;const backend=slot.agent_backend||(slot.agent_mode==='cli'&&slot.agent_cli?`cli:${slot.agent_cli}`:(slot.agent_mode||''));backendSelect.innerHTML=backendOptions(slot);backendSelect.value=backend;backendSelect.disabled=false;kill.disabled=slot.status!=='busy';$('#composerTarget').textContent=`当前电脑 · ${slot.slot_id}`;$('#composerTarget').title=slot.workspace||''}if(state.viewMode==='chat'){renderMasterChat();updateViewButtons();return}if(state.viewMode==='theater'){const selected=state.pipelines.get(state.selectedPipelineId)||[...state.pipelines.values()][0];if(selected)renderTheater(selected)}if(!slot){name.textContent='选择一个 Agent 槽位';meta.innerHTML='<span>从左侧 Inbox 选择电脑</span>';backendSelect.innerHTML=backendOptions();backendSelect.value='';backendSelect.disabled=true;kill.disabled=true;$('#composerTarget').textContent='未选择槽位';if(state.viewMode==='focus')$('#focusSlot').innerHTML='<div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div>';else $('#slotGrid').innerHTML='<div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div>';updateViewButtons();updateFocusToggles();return}if(state.viewMode==='focus'){const workbench=roleWorkbench(slot);$('#focusSlot').replaceChildren(workbench?(()=>{const d=document.createElement('div');d.innerHTML=workbench;return d})():createCard(slot));}else{$('#slotGrid').replaceChildren(...[...state.slots.values()].map(createCard));if(!state.slots.size)$('#slotGrid').innerHTML='<div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div>'}updateViewButtons();updateFocusToggles()}
+  const liveSlots=new Set();
+  let terminal=null;
+  function terminalUrl(t,action){return '/api/slots/'+encodeURIComponent(t.id)+'/pty/'+action}
+  function terminalControls(){
+    const t=terminal;if(!t)return;
+    const slot=state.slots.get(t.id),info=t.info,live=info.status==='running';
+    const busy=live||info.status==='starting'||t.loading||t.starting;
+    const enabled=slot?.capabilities?.includes('pty')&&slot.status!=='offline';
+    const select=$('#ptyBackend'),choices=(slot?.effective_backends||[]).filter(r=>r.available&&r.installed&&slot.pty_backends?.includes(r.id));
+    const options=choices.map(r=>[r.id,r.label||r.id]);
+    if(slot?.pty_shell)options.push(['shell','Shell · 本机已授权']);
+    const signature=JSON.stringify(options);
+    if(select.dataset.options!==signature){
+      select.dataset.options=signature;
+      select.replaceChildren(...options.map(([id,label])=>new Option(label,id)));
+      if(!choices.length)select.prepend(new Option('无可用 CLI','',true,true));
+    }
+    if((live||info.status==='starting')&&info.backend)select.value=info.backend;
+    $('#ptyStart').disabled=!enabled||busy||!select.value;
+    for(const el of [select,$('#ptySubdir'),$('#ptyIsolate')])el.disabled=busy;
+    for(const el of [$('#ptyInput'),$('#ptySend'),$('#ptyInterrupt')])el.disabled=!live||!enabled;
+    $('#ptyStop').disabled=!enabled||!(live||info.status==='starting');
+    const badge=$('#ptyBadge');
+    badge.dataset.live=live;
+    badge.textContent=!enabled?'Worker 离线或未支持 PTY':t.loading?'恢复中':({running:'运行中',starting:'启动中',failed:'启动或运行失败',stopped:'已停止'})[info.status]||'已停止';
+    $('#ptyPath').textContent=[info.backend,info.transport,info.branch,info.cwd,info.exit_code!=null?'退出码 '+info.exit_code:''].filter(Boolean).join(' · ');
+  }
+  function appendTerminal(text,reset=false){
+    const out=$('#ptyOutput');
+    if(reset||!out.firstChild)out.replaceChildren(document.createTextNode(''));
+    const node=out.firstChild;
+    node.appendData(text);
+    if(node.length>65536)node.deleteData(0,node.length-65536);
+    out.scrollTop=out.scrollHeight;
+  }
+  function terminalEvent(m){
+    const t=terminal;
+    if(!t||m.slot_id!==t.id||m.seq<=t.seq)return;
+    if(t.loading){
+      if(t.queue.length>=256)t.queue.splice(0,1);
+      t.queue.push(m);return
+    }
+    t.seq=m.seq;
+    if(m.type==='pty_output'){if(m.session_id===t.info.session_id)appendTerminal(m.text??m.data);return}
+    if(t.info.session_id!==m.session_id){appendTerminal('',true);$('#ptyInput').value=''}
+    t.info=m;
+    $('#ptyError').textContent=m.error||'';
+    terminalControls();
+    if(m.status==='running')$('#ptyInput').focus();
+  }
+  async function restoreTerminal(t){
+    try{
+      const result=await api(terminalUrl(t,'status'));
+      if(t!==terminal)return;
+      t.info=result.pty_state;t.seq=result.seq;
+      appendTerminal(result.buffered_output,true);
+      $('#ptyError').textContent=t.info.error||'';
+    }catch(e){if(t===terminal)$('#ptyError').textContent=e.message}
+    if(t!==terminal)return;
+    t.loading=false;
+    t.queue.splice(0).forEach(terminalEvent);
+    terminalControls();
+  }
+  function renderTerminal(slot){
+    const visible=slot&&state.viewMode==='focus'&&!['planner','reviewer'].includes(slot.role);
+    const active=!!visible&&liveSlots.has(slot.slot_id);
+    $('#ptyModes').hidden=!visible;
+    $('#desktopMode').setAttribute('aria-pressed',String(!active));
+    $('#ptyMode').setAttribute('aria-pressed',String(active));
+    $('#ptyPanel').hidden=!active;$('#focusSlot').hidden=active;
+    if(!active){terminal=null;return}
+    if(terminal?.id!==slot.slot_id){
+      terminal={id:slot.slot_id,info:{},loading:true,queue:[],seq:-1};
+      for(const id of ['ptyError','ptyOutput'])$('#'+id).textContent='';
+      $('#ptyInput').value='';$('#ptySubdir').value='';$('#ptyIsolate').checked=true;
+      delete $('#ptyBackend').dataset.options;
+      restoreTerminal(terminal);
+    }
+    terminalControls();
+  }
+  async function terminalPost(action,body={}){
+    const t=terminal;if(!t)return;
+    if(action!=='start')body.session_id=t.info.session_id;
+    $('#ptyError').textContent='';
+    try{return await api(terminalUrl(t,action),{method:'POST',body:JSON.stringify(body)})}
+    catch(e){if(t===terminal)$('#ptyError').textContent=e.message}
+  }
+  $('#desktopMode').onclick=()=>{liveSlots.delete(state.selectedSlotId);renderWorkspace()};
+  $('#ptyMode').onclick=()=>{liveSlots.add(state.selectedSlotId);renderWorkspace()};
+  $('#ptyBackend').onchange=terminalControls;
+  $('#ptyStart').onclick=async()=>{
+    const t=terminal;t.starting=true;terminalControls();
+    const result=await terminalPost('start',{backend:$('#ptyBackend').value,subdir:$('#ptySubdir').value.trim(),use_worktree:$('#ptyIsolate').checked});
+    t.starting=false;
+    if(t!==terminal)return;
+    if(result&&result.session_id!==t.info.session_id){
+      t.info={status:'starting',session_id:result.session_id};appendTerminal('',true);
+    }
+    terminalControls();
+  };
+  $('#ptyStop').onclick=()=>terminalPost('stop');
+  $('#ptyInterrupt').onclick=()=>terminalPost('input',{data:'\x03'});
+  $('#ptyInput').onkeydown=e=>{
+    if(e.isComposing)return;
+    const data=e.ctrlKey&&e.key==='c'?'\x03':({ArrowUp:'\x1b[A',ArrowDown:'\x1b[B',Escape:'\x1b'})[e.key];
+    if(data){e.preventDefault();terminalPost('input',{data})}
+  };
+  $('#ptyForm').onsubmit=async e=>{
+    e.preventDefault();
+    const t=terminal,field=$('#ptyInput'),data=field.value;
+    field.value='';
+    const ok=await terminalPost('input',{data:data+(t.info.transport==='pipe'?'\n':'\r')});
+    if(!ok&&t===terminal&&!field.value)field.value=data;
+  };
+  function renderWorkspace(){refreshBackendSelectors();renderAgentList();const slot=state.slots.get(state.selectedSlotId);const name=$('#selectedSlotName'),meta=$('#selectedSlotMeta'),backendSelect=$('#workspaceBackendSelect'),kill=$('#focusKill'),wsActions=$('.workspace-actions');if(wsActions)wsActions.hidden=(state.viewMode==='chat'||state.viewMode==='theater');renderCodexLiveBar(slot);renderTerminal(slot);$('#focusView').hidden=state.viewMode!=='focus';$('#gridView').hidden=state.viewMode!=='grid';$('#theaterView').hidden=state.viewMode!=='theater';$('#chatView').hidden=state.viewMode!=='chat';if(slot){name.textContent=slot.slot_id;meta.innerHTML=`<span>${esc(slot.host_name||slot.hostname||'未知主机')}</span><span>·</span><span>${esc(slot.role||'general')}</span><span>·</span><span class="meta-path">${esc(slot.workspace||'未设置工作区')}</span>`;const backend=slot.agent_backend||(slot.agent_mode==='cli'&&slot.agent_cli?`cli:${slot.agent_cli}`:(slot.agent_mode||''));backendSelect.innerHTML=backendOptions(slot);backendSelect.value=backend;backendSelect.disabled=false;kill.disabled=slot.status!=='busy';$('#composerTarget').textContent=`当前电脑 · ${slot.slot_id}`;$('#composerTarget').title=slot.workspace||''}if(state.viewMode==='chat'){renderMasterChat();updateViewButtons();return}if(state.viewMode==='theater'){const selected=state.pipelines.get(state.selectedPipelineId)||[...state.pipelines.values()][0];if(selected)renderTheater(selected)}if(!slot){name.textContent='选择一个 Agent 槽位';meta.innerHTML='<span>从左侧 Inbox 选择电脑</span>';backendSelect.innerHTML=backendOptions();backendSelect.value='';backendSelect.disabled=true;kill.disabled=true;$('#composerTarget').textContent='未选择槽位';if(state.viewMode==='focus')$('#focusSlot').innerHTML='<div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div>';else $('#slotGrid').innerHTML='<div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div>';updateViewButtons();updateFocusToggles();return}if(state.viewMode==='focus'){const workbench=roleWorkbench(slot);$('#focusSlot').replaceChildren(workbench?(()=>{const d=document.createElement('div');d.innerHTML=workbench;return d})():createCard(slot));}else{$('#slotGrid').replaceChildren(...[...state.slots.values()].map(createCard));if(!state.slots.size)$('#slotGrid').innerHTML='<div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div>'}updateViewButtons();updateFocusToggles()}
   function renderSlots(list=[]){state.slots=new Map(list.map(s=>[s.slot_id,{...s,logs:Array.isArray(s.logs)?s.logs:[]} ]));if(state.selectedSlotId&&!state.slots.has(state.selectedSlotId))state.selectedSlotId=null;if(!state.selectedSlotId&&list.length)state.selectedSlotId=list[0].slot_id;refreshBackendSelectors();renderWorkspace();updateTargetSlots()}
   function updateTargetSlots(){const coders=[...state.slots.values()].filter(x=>['coder','general'].includes(String(x.role||'').toLowerCase())&&x.status!=='offline');const select=$('#targetSlotSelect');if(select){const prev=select.value;select.innerHTML='<option value="">全部空闲 Coder</option>'+coders.map(x=>`<option value="${esc(x.slot_id)}">${esc(x.slot_id)} · ${esc(x.host_name||x.hostname||'')}</option>`).join('');if(coders.some(x=>x.slot_id===prev))select.value=prev}const chatSelect=$('#masterChatSlot');if(chatSelect){const prev=chatSelect.value;chatSelect.innerHTML='<option value="">全部在线 Coder</option>'+coders.map(x=>`<option value="${esc(x.slot_id)}">${esc(x.slot_id)} · ${esc(x.host_name||x.hostname||'')}</option>`).join('');if(coders.some(x=>x.slot_id===prev))chatSelect.value=prev}}
   function selectSlot(id){if(!state.slots.has(id))return;state.selectedSlotId=id;const slot=state.slots.get(id);const isControl=slot&&['planner','reviewer'].includes(String(slot.role||'').toLowerCase());if(isControl){state.selectedPlannerSlot=id;localStorage.setItem('agentWorkbenchPlannerSlot',id);if(state.viewMode==='focus'||state.viewMode==='chat'){state.viewMode='chat';localStorage.setItem('agentWorkbenchView','chat');loadMasterChats()}}else if(state.viewMode==='chat'){state.viewMode='focus';localStorage.setItem('agentWorkbenchView','focus')}renderWorkspace();const brainSelect=$('#masterChatBrain');if(brainSelect){const s=id.toLowerCase();const matched=s.includes('gemini')?'gemini':s.includes('antigravity')?'antigravity':s.includes('codex')?'codex':'';if(matched)brainSelect.value=matched}$('#workspace').scrollIntoView({block:'nearest'})}
@@ -626,7 +779,7 @@
   async function openPipeline(p){if(!p)return;const id=p.pipeline_id||p.id;state.selectedPipelineId=id;renderTheater(p);$('#modalTitle').textContent=`流水线 · ${id}`;$('#modalTranscript').innerHTML='<div class="needs-empty">读取中…</div>';$('#modalBody').textContent='';$('#modalTranscript').classList.remove('hidden');$('#modalBody').classList.add('hidden');$('#modalTranscriptToggle').classList.add('active');$('#modalRawToggle').classList.remove('active');$('#pipelineModal').classList.add('open');try{const full=await api(`/api/pipelines/${encodeURIComponent(id)}`);state.pipelines.set(id,full);$('#modalTranscript').innerHTML=pipelineTranscript(full);$('#modalBody').textContent=JSON.stringify(full,null,2)}catch(e){$('#modalTranscript').innerHTML=pipelineTranscript(p);$('#modalBody').textContent=JSON.stringify(p,null,2)}}
   function poolUpdate(data){renderKeys(data.providers||data.keys||data.pool||[]);if(data.backends){state.backends=data.backends;refreshBackendSelectors()}if(data.providers)renderProviders(data.providers);if(data.approvals)renderApprovals(data.approvals)}
   async function reloadPool(){try{poolUpdate(await api('/api/pool'))}catch(e){if($('#providerModal').open)note('#providerListStatus','加载失败：'+(e.message||'请检查连接和 HUB_TOKEN'),'error')}}
-  function connect(){if(state.ws)state.ws.close();state.ws=null;poolUpdate({providers:[]});if(!state.token){setConn('未连接');return}const proto=location.protocol==='https:'?'wss':'ws';const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);state.ws=socket;setConn('连接中');socket.onopen=()=>{if(state.ws===socket){setConn('已连接',true);refresh()}};socket.onclose=()=>{if(state.ws===socket)setConn('未连接')};socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};socket.onmessage=e=>{if(state.ws!==socket)return;let m;try{m=JSON.parse(e.data)}catch{return}const type=m.type||m.event;if(type==='snapshot'){renderSlots(m.slots||[]);poolUpdate(m);(m.pipelines||[]).forEach(renderPipeline);renderApprovals(m.approvals||[])}else if(type==='slot_update'||type==='slot_state'||type==='worker_status'){const incoming=m.slot||m;const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:Array.isArray(incoming.logs)?incoming.logs:(old.logs||[])});renderWorkspace()}else if(type==='log'){const id=m.slot_id;const old=state.slots.get(id)||{slot_id:id,status:'offline',logs:[]};old.logs=old.logs||[];old.logs.push(m);old.logs=old.logs.slice(-300);state.slots.set(id,old);if(!state.selectedSlotId)state.selectedSlotId=id;renderWorkspace()}else if(type==='task_done'){const incoming=m.slot||{};if(incoming.slot_id){const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:old.logs||[]})}renderWorkspace()}else if(type==='pipeline_update'||type==='pipeline_state')renderPipeline(m.pipeline||m);else if(type==='pipeline_message'){const msg=m.message||{};const p=state.pipelines.get(msg.pipeline_id);if(p){p.messages=[...(p.messages||[]),msg];renderPipeline(p)}}else if(type==='master_chat_message'){const msg=m.message||{};if(msg.role&&msg.role!=='user')state.thinkingChats.delete(msg.chat_id);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===msg.chat_id){const exists=(state.selectedMasterChat.messages||[]).some(x=>x.id===msg.id);if(!exists){state.selectedMasterChat.messages=[...(state.selectedMasterChat.messages||[]),msg];renderMasterChat()}}}else if(type==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval()}else if(type==='approval_resolved'){const rid=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==rid&&x.status==='pending'))}else if(type==='providers_updated'||type==='keys'||type==='key_pool')poolUpdate(m)}}
+  function connect(){if(state.ws)state.ws.close();state.ws=null;poolUpdate({providers:[]});if(!state.token){setConn('未连接');return}const proto=location.protocol==='https:'?'wss':'ws';const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);state.ws=socket;setConn('连接中');socket.onopen=()=>{if(state.ws===socket){setConn('已连接',true);refresh()}};socket.onclose=()=>{if(state.ws===socket)setConn('未连接')};socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};socket.onmessage=e=>{if(state.ws!==socket)return;let m;try{m=JSON.parse(e.data)}catch{return}const type=m.type||m.event;if(type==='pty_output'||type==='pty_state'){terminalEvent(m);return}if(type==='snapshot'){terminal=null;renderSlots(m.slots||[]);poolUpdate(m);(m.pipelines||[]).forEach(renderPipeline);renderApprovals(m.approvals||[])}else if(type==='slot_update'||type==='slot_state'||type==='worker_status'){const incoming=m.slot||m;const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:Array.isArray(incoming.logs)?incoming.logs:(old.logs||[])});renderWorkspace()}else if(type==='log'){const id=m.slot_id;const old=state.slots.get(id)||{slot_id:id,status:'offline',logs:[]};old.logs=old.logs||[];old.logs.push(m);old.logs=old.logs.slice(-300);state.slots.set(id,old);if(!state.selectedSlotId)state.selectedSlotId=id;renderWorkspace()}else if(type==='task_done'){const incoming=m.slot||{};if(incoming.slot_id){const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:old.logs||[]})}renderWorkspace()}else if(type==='pipeline_update'||type==='pipeline_state')renderPipeline(m.pipeline||m);else if(type==='pipeline_message'){const msg=m.message||{};const p=state.pipelines.get(msg.pipeline_id);if(p){p.messages=[...(p.messages||[]),msg];renderPipeline(p)}}else if(type==='master_chat_message'){const msg=m.message||{};if(msg.role&&msg.role!=='user')state.thinkingChats.delete(msg.chat_id);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===msg.chat_id){const exists=(state.selectedMasterChat.messages||[]).some(x=>x.id===msg.id);if(!exists){state.selectedMasterChat.messages=[...(state.selectedMasterChat.messages||[]),msg];renderMasterChat()}}}else if(type==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval()}else if(type==='approval_resolved'){const rid=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==rid&&x.status==='pending'))}else if(type==='providers_updated'||type==='keys'||type==='key_pool')poolUpdate(m)}}
   async function refresh(){if(!state.token){setConn('未连接');return}try{const d=await api('/api/state');renderSlots(d.slots||[]);poolUpdate(d);(d.pipelines||[]).forEach(renderPipeline);if(state.viewMode==='chat')loadMasterChats()}catch(e){setConn('接口错误')}}
   $('#connectionForm').onsubmit=e=>{e.preventDefault();state.token=$('#tokenInput').value.trim();if(state.token)localStorage.setItem('agentWorkbenchToken',state.token);else localStorage.removeItem('agentWorkbenchToken');connect()};
   $('#openBrainApp').onclick=async()=>{const app=$('#masterChatBrain').value||'antigravity';try{await api('/api/local/open-app',{method:'POST',body:JSON.stringify({app})})}catch(e){alert('打开软件失败：'+e.message)}};

@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import signal
 import socket
 import subprocess
@@ -34,6 +35,16 @@ except ImportError:
         AgentRunner, WorkspaceSecurityError, probe_backends, canonical_backend,
         installed_agent_plugins, reload_agent_plugins,
     )
+
+
+# Older Workers ignore new files during the first in-place sync.
+try:
+    if __package__:
+        from . import pty_manager
+    else:
+        import pty_manager
+except ModuleNotFoundError:
+    pty_manager = None
 
 
 class WorkerClient:
@@ -74,6 +85,8 @@ class WorkerClient:
         self._killed: set[str] = set()
         self._stopping = False
         self._send_lock = asyncio.Lock()
+        self.pty = (pty_manager.LivePtyManager(self._pty_output, self.workspace, self._pty_state)
+                    if pty_manager else None)
 
     def registration(self) -> dict[str, Any]:
         # Re-scan before every fresh Master session. A package installed while
@@ -89,7 +102,9 @@ class WorkerClient:
             "type": "register",
             "device_id": self.device_id,
             "worker_version": "1.1.0",
-            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker"],
+            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker"]
+                            + (["pty"] if self.pty else []),
+            "pty_shell": bool(self.pty and os.getenv("AGENT_PTY_ALLOW_SHELL") == "1"),
             "plugin_versions": {item["id"]: item.get("version", "") for item in plugins},
             "slot_id": self.slot_id,
             "host_name": self.host_name,
@@ -276,7 +291,7 @@ class WorkerClient:
         if not isinstance(files, dict) or not files:
             await self.send({"type": "error", "error": "sync_worker files are required"})
             return
-        allowed = {"worker.py", "agent_runner.py", "plugin_loader.py"}
+        allowed = {"worker.py", "agent_runner.py", "plugin_loader.py", "pty_manager.py"}
         worker_dir = Path(__file__).resolve().parent
         updated: list[str] = []
         for name, content in files.items():
@@ -289,6 +304,8 @@ class WorkerClient:
             updated.append(name)
         await self.send_log("sync", "stdout", f"Worker synced files: {', '.join(updated) or 'none'}")
         if updated and message.get("restart", True):
+            if self.pty:
+                await self.pty.close_all()
             self.restart()
 
     def restart(self) -> None:
@@ -303,9 +320,69 @@ class WorkerClient:
             os.execv(sys.executable, args)
         asyncio.create_task(self.stop())
 
+    async def _pty_output(self, sid, chunk, clean):
+        await self.send(dict(type="pty_output", slot_id=self.slot_id, session_id=sid,
+                             data=chunk, text=clean, ts=time.time()))
+
+    async def _pty_state(self, info):
+        await self.send(dict(type="pty_state", slot_id=self.slot_id, **info))
+
+    def _pty_directory(self, subdir, sid, isolate):
+        source = self.safe_cwd(subdir)
+        if not isolate:
+            return source, ""
+        # Avoid automatic git init/add in arbitrary user directories.
+        def git(path, *args):
+            result = subprocess.run(["git", "-C", str(path), *args], capture_output=True,
+                                    text=True, timeout=10)
+            if result.returncode:
+                raise ValueError("独立分支需要已有提交的 Git 仓库")
+            return result.stdout.strip()
+
+        repo = Path(git(source, "rev-parse", "--show-toplevel")).resolve()
+        repo.relative_to(self.workspace)
+        git(repo, "rev-parse", "--verify", "HEAD")
+        name = "pty-" + sid
+        target = self.agent_runner.isolated_cwd(str(repo.relative_to(self.workspace)), name, require_branch=True)
+        branch = git(target, "branch", "--show-current")
+        if branch != "agent/" + name:
+            raise ValueError("未创建独立 Git 分支")
+        cwd = self.safe_cwd(str(target / source.relative_to(repo)))
+        cwd.relative_to(target)
+        return cwd, branch
+
+    async def _handle_pty(self, message):
+        kind = message["type"]
+        sid = message.get("session_id") or self.pty.default
+        backend = message.get("backend", "")
+        try:
+            if kind == "pty_start":
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sid or "") or self.pty.sessions:
+                    raise ValueError("invalid or active session")
+                argv = pty_manager.commands().get(backend)
+                if not argv:
+                    raise ValueError("PTY backend unavailable")
+                cwd, branch = await asyncio.to_thread(
+                    self._pty_directory, message.get("subdir"), sid, message.get("use_worktree", True))
+                await self.pty.start(sid, argv, cwd, os.environ, message.get("cols", 120),
+                                     message.get("rows", 32), branch=branch)
+            elif kind == "pty_input":
+                await asyncio.wait_for(self.pty.write(sid, message["data"]), 5)
+            elif kind == "pty_resize":
+                await self.pty.resize(sid, message["cols"], message["rows"])
+            elif kind == "pty_stop":
+                await self.pty.stop(sid)
+        except Exception as exc:
+            info = self.pty.status(sid)
+            if info["status"] != "running":
+                info = dict(session_id=sid, backend=backend, cwd="", status="failed", exit_code=None)
+            await self._pty_state(dict(info, error=str(exc)[:300]))
+
     async def handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
-        if kind == "run_task":
+        if self.pty and kind in ("pty_start", "pty_input", "pty_resize", "pty_stop"):
+            await self._handle_pty(message)
+        elif kind == "run_task":
             task_id = str(message.get("task_id") or "")
             if task_id in self.running:
                 await self.send({"type": "error", "error": "task already running", "task_id": task_id})
@@ -317,6 +394,8 @@ class WorkerClient:
         elif kind == "sync_worker":
             await self._apply_sync_worker(message)
         elif kind == "restart_worker" and not self.running:
+            if self.pty:
+                await self.pty.close_all()
             self.restart()
         elif kind == "ping":
             await self.send({"type": "pong", "slot_id": self.slot_id})
@@ -355,6 +434,8 @@ class WorkerClient:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
                 self.ws = None
+                if self.pty:
+                    await self.pty.close_all()
                 # A disconnected slot cannot safely report process output.
                 # Stop local work so a reconnect does not inherit orphaned
                 # tasks that the master believes are offline.
@@ -395,6 +476,8 @@ class WorkerClient:
 
     async def stop(self) -> None:
         self._stopping = True
+        if self.pty:
+            await self.pty.close_all()
         for task_id in list(self.running):
             await self.kill(task_id)
         if self.ws is not None:
