@@ -263,6 +263,32 @@ def test_global_cli_hub_contract():
     assert '"pty_status"' in __import__("inspect").getsource(main.HubState.public_slot)
 
 
+def test_cli_composer_enter_routing_and_node_smoke():
+    html = (Path(__file__).resolve().parents[1] / "master" / "static" / "index.html").read_text()
+    script = html.split('<script>', 1)[1].split('</script>', 1)[0]
+    assert 'function selectedCliTargets()' in script
+    assert 'function syncCliComposerHint()' in script
+    assert "selectedCliTargets().length){e.currentTarget.form.requestSubmit" in script
+    assert "plan.click();return" in script
+    form = html.split('id="cliBroadcastForm"', 1)[1].split('</form>', 1)[0]
+    assert 'id="cliBroadcastStatus"' not in form.split('class="cli-broadcast-head"', 1)[1].split('</div>', 1)[0]
+    smoke = r'''
+const fs=require('fs'); const html=fs.readFileSync('master/static/index.html','utf8');
+const line=html.split("$('#cliBroadcastInput').onkeydown=e=>",2)[1].split('\n',1)[0];
+let handler, targets=0, planClicks=0, submits=0, plan={disabled:false}, status={classList:{remove(){},add(){}},textContent:''};
+function selectedCliTargets(){return Array(targets).fill('node')}
+function $(sel){if(sel==='#cliPlanBtn') return {...plan,click(){planClicks++}}; if(sel==='#cliBroadcastStatus') return status; return null}
+eval('handler=e=>'+line);
+const form={requestSubmit(){submits++},querySelector(){return {}}};
+handler({isComposing:false,keyCode:13,key:'Enter',shiftKey:false,currentTarget:{form},preventDefault(){}});
+if(planClicks!==1||submits!==0) throw Error('zero-target Enter did not click cliPlanBtn');
+targets=1; handler({isComposing:false,keyCode:13,key:'Enter',shiftKey:false,currentTarget:{form},preventDefault(){}});
+if(planClicks!==1||submits!==1) throw Error('selected-target Enter did not requestSubmit');
+handler({isComposing:true,keyCode:229,key:'Enter',shiftKey:false,currentTarget:{form},preventDefault(){throw Error('IME prevented')}});
+''';
+    subprocess.run(["node", "-e", smoke], check=True, cwd=Path(__file__).resolve().parents[1])
+
+
 def test_terminal_status_preserves_raw_ansi_and_public_context(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "pty-raw.db"))
     monkeypatch.setattr(main, "HUB_TOKEN", "admin")
