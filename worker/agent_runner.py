@@ -150,6 +150,66 @@ class WorkspaceSecurityError(ValueError):
     """Raised when an agent attempts to leave its workspace root."""
 
 
+def _git(repo: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+
+
+def list_worktrees(repo_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """Return parsed worktree records for a repository without mutating it."""
+    repo = Path(repo_dir).expanduser().resolve()
+    result = _git(repo, "worktree", "list", "--porcelain")
+    if result.returncode != 0:
+        return []
+    rows: list[dict[str, Any]] = []
+    current: dict[str, Any] = {}
+    for line in result.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            if current:
+                rows.append(current)
+            current = {"path": line[9:], "repo_path": str(repo), "branch": "", "detached": False}
+        elif line.startswith("HEAD "):
+            current["head"] = line[5:]
+        elif line.startswith("branch "):
+            current["branch"] = line[7:].removeprefix("refs/heads/")
+        elif line == "detached":
+            current["detached"] = True
+        elif line == "prunable":
+            current["prunable"] = True
+        elif not line and current:
+            rows.append(current)
+            current = {}
+    return rows
+
+
+def remove_worktree(repo_dir: str | os.PathLike[str], isolation_id: str, force: bool = False) -> dict[str, Any]:
+    """Safely remove an agent worktree, refusing to discard changes by default."""
+    repo = Path(repo_dir).expanduser().resolve()
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(isolation_id))[:120] or "task"
+    target = (repo.parent / ".agent_worktrees" / safe_id).resolve()
+    rows = list_worktrees(repo)
+    row = next((item for item in rows if Path(item.get("path", "")).resolve() == target), None)
+    if row is None and not target.exists():
+        return {"removed": False, "path": str(target), "reason": "not found"}
+    if not force and target.exists():
+        status = _git(target, "status", "--porcelain")
+        ahead = _git(target, "rev-list", "--count", "HEAD", "^" + (row.get("branch") or "HEAD")) if row and row.get("branch") else None
+        if status.returncode == 0 and status.stdout.strip():
+            raise RuntimeError("worktree has uncommitted changes")
+        # A branch with commits not contained by the source HEAD is protected.
+        if row and row.get("branch"):
+            source_head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            branch_head = _git(repo, "rev-parse", row["branch"]).stdout.strip()
+            merged = _git(repo, "merge-base", "--is-ancestor", branch_head, source_head)
+            if branch_head and merged.returncode != 0:
+                raise RuntimeError("worktree has unmerged commits")
+    args = ["worktree", "remove"] + (["--force"] if force else []) + [str(target)]
+    result = _git(repo, *args)
+    _git(repo, "worktree", "prune")
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "failed to remove worktree")
+    return {"removed": True, "path": str(target)}
+
+
 class AgentRunner:
     def __init__(
         self,
@@ -190,6 +250,14 @@ class AgentRunner:
             raise FileNotFoundError(raw)
         return candidate
 
+    @staticmethod
+    def list_worktrees(repo_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
+        return list_worktrees(repo_dir)
+
+    @staticmethod
+    def remove_worktree(repo_dir: str | os.PathLike[str], isolation_id: str, force: bool = False) -> dict[str, Any]:
+        return remove_worktree(repo_dir, isolation_id, force=force)
+
     def safe_cwd(self, subdir: str | os.PathLike[str] | None = None) -> Path:
         if not subdir:
             return self.workspace_root
@@ -227,11 +295,21 @@ class AgentRunner:
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             target.mkdir(parents=True, exist_ok=True)
+            branch = f"agent/{safe_id}"
+            existing_branch = _git(source, "show-ref", "--verify", f"refs/heads/{branch}")
+            # Reuse an existing branch/worktree when reconnecting a task.
+            existing = next((x for x in list_worktrees(source) if Path(x.get("path", "")).resolve() == target), None)
+            if existing:
+                self._copy_worktree_include(source, target)
+                return target
+            add_args = ["worktree", "add", "--force", str(target)]
+            add_args += [branch] if existing_branch.returncode == 0 else ["-b", branch, "HEAD"]
             completed = subprocess.run(
-                ["git", "-C", str(source), "worktree", "add", "--force", str(target), "HEAD"],
+                ["git", "-C", str(source), *add_args],
                 capture_output=True, text=True, timeout=30,
             )
             if completed.returncode == 0:
+                self._copy_worktree_include(source, target)
                 return target
         except (OSError, subprocess.SubprocessError):
             pass
@@ -244,6 +322,41 @@ class AgentRunner:
             ignore=shutil.ignore_patterns(".git", ".agent_worktrees", "__pycache__"),
         )
         return target
+
+    @staticmethod
+    def _copy_worktree_include(source: Path, target: Path) -> None:
+        """Copy explicitly listed safe templates into a newly-created worktree."""
+        include = source / ".worktreeinclude"
+        if not include.is_file():
+            return
+        root = source.resolve()
+        for raw in include.read_text(encoding="utf-8", errors="replace").splitlines():
+            item = raw.strip()
+            if not item or item.startswith("#"):
+                continue
+            rel = Path(item)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise WorkspaceSecurityError(f"unsafe .worktreeinclude path: {item}")
+            if any(part.startswith(".env") for part in rel.parts):
+                raise WorkspaceSecurityError(f"credential file is not allowed in .worktreeinclude: {item}")
+            src = (root / rel).resolve()
+            if not src.is_relative_to(root) or src.is_symlink():
+                raise WorkspaceSecurityError(f"unsafe .worktreeinclude path: {item}")
+            if not src.exists():
+                continue
+            dst = target / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=False)
+            else:
+                shutil.copy2(src, dst)
+        venv = source / ".venv"
+        dst_venv = target / ".venv"
+        if venv.is_dir() and not dst_venv.exists():
+            try:
+                dst_venv.symlink_to(venv, target_is_directory=True)
+            except OSError:
+                pass
 
     @staticmethod
     def validate_command(command: str) -> str:

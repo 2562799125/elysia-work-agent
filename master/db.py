@@ -128,6 +128,19 @@ class Database:
                     role TEXT NOT NULL, brain TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_master_chat_messages ON master_chat_messages(chat_id, id);
+                CREATE TABLE IF NOT EXISTS worktrees (
+                    id TEXT PRIMARY KEY, pipeline_id TEXT, subtask_id TEXT, slot_id TEXT,
+                    repo_path TEXT NOT NULL, branch TEXT NOT NULL, worktree_path TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','merged','conflict','removed')),
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_worktrees_pipeline ON worktrees(pipeline_id, status);
+                CREATE TABLE IF NOT EXISTS diff_annotations (
+                    id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL, subtask_id TEXT NOT NULL,
+                    file_path TEXT NOT NULL, line_number INTEGER NOT NULL, comment TEXT NOT NULL,
+                    author TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_diff_annotations_subtask ON diff_annotations(pipeline_id, subtask_id, resolved);
                 """
             )
             conn.execute("BEGIN IMMEDIATE")
@@ -582,6 +595,41 @@ class Database:
         if subtask_id is not None: clauses.append("subtask_id=?"); args.append(subtask_id)
         where=" WHERE "+" AND ".join(clauses) if clauses else ""
         with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute(f"SELECT * FROM reviews{where} ORDER BY review_id",args).fetchall()]
+
+    def create_worktree(self, repo_path, branch, worktree_path, pipeline_id=None, subtask_id=None, slot_id=None, status="active", worktree_id=None):
+        wid = worktree_id or uuid.uuid4().hex; now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO worktrees(id,pipeline_id,subtask_id,slot_id,repo_path,branch,worktree_path,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)", (wid,pipeline_id,subtask_id,slot_id,str(repo_path),str(branch),str(worktree_path),status,now,now))
+        return self.get_worktree(wid)
+    def get_worktree(self, worktree_id):
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM worktrees WHERE id=?", (str(worktree_id),)).fetchone()
+            return dict(row) if row else None
+    def list_worktrees(self, pipeline_id=None, status=None):
+        clauses=[]; args=[]
+        if pipeline_id is not None: clauses.append("pipeline_id=?"); args.append(str(pipeline_id))
+        if status is not None: clauses.append("status=?"); args.append(str(status))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute("SELECT * FROM worktrees"+where+" ORDER BY created_at DESC", args).fetchall()]
+    def update_worktree(self, worktree_id, **fields):
+        allowed={"status","branch","worktree_path","repo_path","pipeline_id","subtask_id","slot_id"}; vals={k:v for k,v in fields.items() if k in allowed}; vals["updated_at"]=time.time()
+        with self._lock, self._connect() as conn: conn.execute(f"UPDATE worktrees SET {', '.join(k+'=?' for k in vals)} WHERE id=?", [*vals.values(),str(worktree_id)])
+        return self.get_worktree(worktree_id)
+    def create_annotation(self, pipeline_id, subtask_id, file_path, line_number, comment, author="operator", annotation_id=None):
+        aid=annotation_id or uuid.uuid4().hex; now=time.time()
+        with self._lock, self._connect() as conn: conn.execute("INSERT INTO diff_annotations(id,pipeline_id,subtask_id,file_path,line_number,comment,author,resolved,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(aid,str(pipeline_id),str(subtask_id),str(file_path),int(line_number),str(comment),str(author or "operator"),0,now))
+        return self.get_annotation(aid)
+    def get_annotation(self, annotation_id):
+        with self._lock, self._connect() as conn:
+            row=conn.execute("SELECT * FROM diff_annotations WHERE id=?",(str(annotation_id),)).fetchone(); return dict(row) if row else None
+    def list_annotations(self, pipeline_id, subtask_id, unresolved_only=False):
+        query="SELECT * FROM diff_annotations WHERE pipeline_id=? AND subtask_id=?"; args=[str(pipeline_id),str(subtask_id)]
+        if unresolved_only: query += " AND resolved=0"
+        query += " ORDER BY file_path,line_number,created_at"
+        with self._lock, self._connect() as conn: return [dict(x) for x in conn.execute(query,args).fetchall()]
+    def resolve_annotation(self, annotation_id):
+        with self._lock, self._connect() as conn: conn.execute("UPDATE diff_annotations SET resolved=1 WHERE id=?",(str(annotation_id),))
+        return self.get_annotation(annotation_id)
     def create_task(self,slot_id,command,subdir="",task_id=None,status="queued"):
         tid=task_id or uuid.uuid4().hex; now=time.time(); started=now if status in {"running","busy"} else None
         with self._lock, self._connect() as conn: conn.execute("INSERT INTO tasks(task_id,slot_id,subdir,command,status,created_at,started_at) VALUES(?,?,?,?,?,?,?)",(tid,slot_id,subdir,command,status,now,started))

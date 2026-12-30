@@ -13,6 +13,7 @@ import os
 import sys
 import time
 import uuid
+import subprocess
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -1223,6 +1224,77 @@ async def submit_pipeline_review(pipeline_id: str, subtask_id: str, payload: dic
         return result
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/worktrees", dependencies=[Depends(require_token)])
+async def list_worktrees_api(pipeline_id: str | None = None, status: str | None = None):
+    return {"worktrees": state.db.list_worktrees(pipeline_id=pipeline_id, status=status)}
+
+
+@app.post("/api/worktrees/{worktree_id}/merge", dependencies=[Depends(require_token)])
+async def merge_worktree_api(worktree_id: str, request: Request):
+    item = state.db.get_worktree(worktree_id)
+    if not item:
+        raise HTTPException(404, "worktree not found")
+    repo, branch = Path(item["repo_path"]).resolve(), str(item["branch"])
+    if not (repo / ".git").exists() or not branch:
+        raise HTTPException(400, "invalid worktree repository")
+    from worker.agent_runner import list_worktrees as runner_list_worktrees
+    registered = next((w for w in runner_list_worktrees(repo) if Path(w.get("path", "")).resolve() == Path(item["worktree_path"]).resolve()), None)
+    if not registered or registered.get("branch") != branch:
+        raise HTTPException(409, "worktree branch/path is not registered")
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+    if status.returncode != 0 or status.stdout.strip():
+        raise HTTPException(409, "main repository has uncommitted changes")
+    result = subprocess.run(["git", "-C", str(repo), "merge", "--no-commit", "--no-ff", branch], capture_output=True, text=True)
+    if result.returncode != 0:
+        files = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True).stdout.splitlines()
+        subprocess.run(["git", "-C", str(repo), "merge", "--abort"], capture_output=True, text=True)
+        state.db.update_worktree(worktree_id, status="conflict")
+        raise HTTPException(409, {"message": "merge conflict", "files": files})
+    committed = subprocess.run(["git", "-C", str(repo), "commit", "-m", f"Merge worktree {branch}"], capture_output=True, text=True)
+    if committed.returncode != 0:
+        subprocess.run(["git", "-C", str(repo), "merge", "--abort"], capture_output=True, text=True)
+        raise HTTPException(409, "merge commit failed")
+    state.db.update_worktree(worktree_id, status="merged")
+    state.db.audit("worktree_merge", task_id=worktree_id, detail=json.dumps({"branch": branch}), operator=request.headers.get("X-Operator", "operator"))
+    return {"worktree": state.db.get_worktree(worktree_id)}
+
+
+@app.post("/api/worktrees/{worktree_id}/cleanup", dependencies=[Depends(require_token)])
+async def cleanup_worktree_api(worktree_id: str, request: Request, payload: dict[str, Any] | None = None):
+    item = state.db.get_worktree(worktree_id)
+    if not item:
+        raise HTTPException(404, "worktree not found")
+    force = bool((payload or {}).get("force", False))
+    from worker.agent_runner import remove_worktree
+    try:
+        result = remove_worktree(item["repo_path"], Path(item["worktree_path"]).name, force=force)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    state.db.update_worktree(worktree_id, status="removed")
+    state.db.audit("worktree_cleanup", task_id=worktree_id, detail=json.dumps({"force": force, "result": result}), operator=request.headers.get("X-Operator", "operator"))
+    return {"worktree": state.db.get_worktree(worktree_id), "result": result}
+
+
+@app.get("/api/pipelines/{pipeline_id}/subtasks/{subtask_id}/annotations", dependencies=[Depends(require_token)])
+async def list_annotations_api(pipeline_id: str, subtask_id: str):
+    return {"annotations": state.db.list_annotations(pipeline_id, subtask_id)}
+
+
+@app.post("/api/pipelines/{pipeline_id}/subtasks/{subtask_id}/annotations", dependencies=[Depends(require_token)])
+async def create_annotation_api(pipeline_id: str, subtask_id: str, payload: dict[str, Any], request: Request):
+    if not str(payload.get("file_path", "")).strip() or int(payload.get("line_number", 0)) < 1 or not str(payload.get("comment", "")).strip():
+        raise HTTPException(400, "file_path, positive line_number and comment are required")
+    return {"annotation": state.db.create_annotation(pipeline_id, subtask_id, payload["file_path"], payload["line_number"], payload["comment"], request.headers.get("X-Operator", "operator"))}
+
+
+@app.post("/api/annotations/{annotation_id}/resolve", dependencies=[Depends(require_token)])
+async def resolve_annotation_api(annotation_id: str):
+    item = state.db.resolve_annotation(annotation_id)
+    if not item:
+        raise HTTPException(404, "annotation not found")
+    return {"annotation": item}
 
 
 def require_device(device_id: str):

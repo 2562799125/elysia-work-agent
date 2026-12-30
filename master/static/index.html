@@ -300,6 +300,7 @@
           <button id="devicesTab" class="view-button active" role="tab" aria-controls="devicesPanel" aria-selected="true">设备管理</button>
           <button id="pluginsTab" class="view-button" role="tab" aria-controls="pluginsPanel" aria-selected="false" tabindex="-1">插件管理</button>
           <button id="auditTab" class="view-button" role="tab" aria-controls="auditPanel" aria-selected="false" tabindex="-1">审计日志</button>
+          <button id="worktreesTab" class="view-button" role="tab" aria-controls="worktreesPanel" aria-selected="false" tabindex="-1">Worktree 管理</button>
         </div>
         <button id="refreshAdmin" class="top-button">刷新</button>
       </div>
@@ -324,6 +325,9 @@
             <tbody id="auditRows"></tbody>
           </table>
         </div>
+      </section>
+      <section id="worktreesPanel" class="admin-scroll" role="tabpanel" aria-labelledby="worktreesTab" hidden>
+        <div id="worktreeRows"><div class="needs-empty">暂无 Worktree 记录</div></div>
       </section>
     </div>
   </dialog>
@@ -402,7 +406,8 @@
   function updateCard(card,slot){const status=slot.status||'offline';card.dataset.slot=slot.slot_id;card.querySelector('.slot-id').textContent=slot.slot_id||'未命名槽位';card.querySelector('.hostname').textContent=slot.host_name||slot.hostname||'未知主机';card.querySelector('.workspace').textContent=slot.workspace||'';card.querySelector('.role').textContent=slot.role||'general';card.querySelector('.slot-status').textContent=status;card.querySelector('.status-dot').className=`status-dot dot dot-${status}`;card.querySelector('.phase').textContent=phaseLabel(stageFor(slot));card.querySelector('.current-command').textContent=slot.current_command||slot.command||'';card.querySelector('.kill-btn').hidden=status!=='busy';card.querySelector('.run-btn').disabled=status==='busy';const select=card.querySelector('.slot-backend');const backend=slot.agent_backend||(slot.agent_mode==='cli'&&slot.agent_cli?`cli:${slot.agent_cli}`:(slot.agent_mode||''));select.innerHTML=backendOptions(slot);select.value=backend;const mode=state.slotLogMode.get(slot.slot_id)||'structured';const raw=card.querySelector('.logs'),transcript=card.querySelector('.transcript');raw.textContent=(slot.logs||[]).map(x=>typeof x==='string'?x:`[${x.stream||'stdout'}] ${x.line||''}`).join('\n');transcript.innerHTML=structuredHtml(slot.logs||[]);raw.classList.toggle('hidden',mode!=='raw');transcript.classList.toggle('hidden',mode==='raw');card.querySelector('.log-toggle').textContent=mode==='raw'?'对话气泡':'原始终端'}
   function createCard(slot){const frag=$('#slotTemplate').content.cloneNode(true);const card=frag.querySelector('.slot-card');updateCard(card,slot);card.onclick=e=>{if(e.target.closest('button,select,input,form,details'))return;selectSlot(slot.slot_id)};card.querySelector('.slot-backend').onchange=e=>setSlotBackend(slot.slot_id,e.target.value);card.querySelector('.log-toggle').onclick=e=>{e.stopPropagation();setLogMode(slot.slot_id,(state.slotLogMode.get(slot.slot_id)||'structured')==='raw'?'structured':'raw')};card.querySelector('.kill-btn').onclick=e=>{e.stopPropagation();killTask(slot.slot_id)};card.querySelector('.task-form').onsubmit=e=>{e.preventDefault();e.stopPropagation();const fd=new FormData(e.currentTarget);runTask(slot.slot_id,fd.get('command'),fd.get('subdir'))};return card}
   function renderAgentList(){const list=$('#agentList');const slots=[...state.slots.values()];$('#slotCount').textContent=slots.length;if(!slots.length){list.innerHTML='<div class="needs-empty">等待 Worker 接入</div>';return}const groups=[['控制层（Planner / Reviewer）',slots.filter(s=>['planner','reviewer'].includes(String(s.role||'').toLowerCase()))],['执行节点（Coder）',slots.filter(s=>!['planner','reviewer'].includes(String(s.role||'').toLowerCase()))]];list.innerHTML=groups.filter(([,rows])=>rows.length).map(([label,rows])=>`<div class="agent-group"><div class="agent-group-title"><span>${esc(label)}</span><span>${rows.length}</span></div>${rows.map(s=>{const backend=s.agent_backend||(s.agent_mode==='cli'&&s.agent_cli?`cli:${s.agent_cli}`:s.agent_mode||'');const latest=[...state.pipelines.values()].sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0))[0];const role=String(s.role||'').toLowerCase();const external=backend==='external_mcp'||(latest&&(role==='planner'&&latest.planner_mode==='external'||role==='reviewer'&&latest.reviewer_mode==='external'));return `<button type="button" class="agent-row ${state.selectedSlotId===s.slot_id?'selected':''}" data-slot-id="${esc(s.slot_id)}"><span class="dot dot-${esc(s.status||'offline')}"></span><span class="row-main"><span class="row-name">${esc(s.slot_id)}</span><span class="row-sub">${esc(phaseLabel(stageFor(s)))} · ${esc(s.workspace||'未设置工作区')}</span></span><span class="row-meta"><span class="row-stage">${esc(s.status||'offline')}</span><span class="backend-badge">${external?'外部 MCP 接管':esc(backendLabel(backend))}</span>${state.selectedPlannerSlot===s.slot_id?'<span class="planner-pill">默认 Planner</span>':''}</span></button>`}).join('')}</div>`).join('');$$('.agent-row',list).forEach(row=>row.onclick=()=>selectSlot(row.dataset.slotId))}
-  function roleWorkbench(slot){const role=String(slot.role||'').toLowerCase();if(role==='planner')return `<div class="role-workbench"><h2>规划工作台</h2><p>展示流水线需求、当前规划状态和子任务拆解。</p><div class="note">外部 MCP 接管时，请通过 <code>submit_plan</code> 提交规划，提交后自动进入 Coder 调度。</div>${[...state.pipelines.values()].filter(p=>p.status==='waiting_planner'||p.planner_slot===slot.slot_id).slice(0,5).map(p=>`<article class="pipeline-row"><b>${esc((p.requirement||'').slice(0,120))}</b><span>${esc(p.status||'')}</span><div>${(p.subtasks||[]).map(s=>`<div>${esc(s.title||'')} · ${esc(s.status||'')}</div>`).join('')}</div></article>`).join('')}</div>`;if(role==='reviewer')return `<div class="role-workbench"><h2>审查工作台</h2><p>待审与已审子任务、Git diff、测试输出和审批队列。</p><div class="note">外部 MCP 接管时，请通过 <code>submit_review</code> 提交 PASS 或 REJECT。</div>${[...state.pipelines.values()].filter(p=>(p.subtasks||[]).some(s=>['waiting_review','reviewing'].includes(s.status))).map(p=>`<article class="pipeline-row"><b>${esc((p.requirement||'').slice(0,120))}</b>${(p.subtasks||[]).map(s=>`<details><summary>${esc(s.title||'')} · ${esc(s.status||'')}</summary><pre>${esc(s.diff||'')}</pre><div>${esc(s.test_output||'')}</div></details>`).join('')}</article>`).join('')}</div>`;return ''}
+  function roleWorkbench(slot){const role=String(slot.role||'').toLowerCase();if(role==='planner')return `<div class="role-workbench"><h2>规划工作台</h2><p>展示流水线需求、当前规划状态和子任务拆解。</p><div class="note">外部 MCP 接管时，请通过 <code>submit_plan</code> 提交规划，提交后自动进入 Coder 调度。</div>${[...state.pipelines.values()].filter(p=>p.status==='waiting_planner'||p.planner_slot===slot.slot_id).slice(0,5).map(p=>`<article class="pipeline-row"><b>${esc((p.requirement||'').slice(0,120))}</b><span>${esc(p.status||'')}</span><div>${(p.subtasks||[]).map(s=>`<div>${esc(s.title||'')} · ${esc(s.status||'')}</div>`).join('')}</div></article>`).join('')}</div>`;if(role==='reviewer')return `<div class="role-workbench"><h2>审查工作台</h2><p>待审与已审子任务、Git diff、测试输出和审批队列。</p><div class="note">外部 MCP 接管时，请通过 <code>submit_review</code> 提交 PASS 或 REJECT。</div>${[...state.pipelines.values()].filter(p=>(p.subtasks||[]).some(s=>['waiting_review','reviewing'].includes(s.status))).map(p=>`<article class="pipeline-row"><b>${esc((p.requirement||'').slice(0,120))}</b>${(p.subtasks||[]).map(s=>`<details><summary>${esc(s.title||'')} · ${esc(s.status||'')}</summary><pre>${esc(s.diff||'')}</pre><div>${esc(s.test_output||'')}</div><div class="annotation-form"><input data-ann-file placeholder="文件路径"><input data-ann-line type="number" min="1" placeholder="行号"><input data-ann-comment placeholder="行级意见"><button type="button" data-ann-submit="${esc(p.pipeline_id)}" data-ann-subtask="${esc(s.subtask_id)}">添加批注</button></div><div data-ann-list="${esc(s.subtask_id)}"></div></details>`).join('')}</article>`).join('')}</div>`;return ''}
+  document.addEventListener('click',async e=>{const b=e.target.closest('[data-ann-submit]');if(!b)return;const box=b.closest('.annotation-form'),file=$('[data-ann-file]',box).value,line=Number($('[data-ann-line]',box).value),comment=$('[data-ann-comment]',box).value;if(!file||!line||!comment)return;try{await api(`/api/pipelines/${encodeURIComponent(b.dataset.annSubmit)}/subtasks/${encodeURIComponent(b.dataset.annSubtask)}/annotations`,{method:'POST',body:JSON.stringify({file_path:file,line_number:line,comment})});const list=b.parentElement.nextElementSibling;list.insertAdjacentHTML('beforeend',`<div>${esc(file)}:${line} → ${esc(comment)}</div>`);$('[data-ann-file]',box).value='';$('[data-ann-line]',box).value='';$('[data-ann-comment]',box).value='';}catch(err){note('#adminStatus',err.message,'error')}});
   function closeChatMenu(){const old=$('#chatContextMenu');if(old)old.remove()}
   function openChatMenu(x,y,chatId){closeChatMenu();const menu=document.createElement('div');menu.id='chatContextMenu';menu.className='chat-context-menu';menu.style.left=Math.min(x,window.innerWidth-150)+'px';menu.style.top=Math.min(y,window.innerHeight-95)+'px';menu.innerHTML='<button type="button" data-menu="rename">重命名</button><button type="button" class="danger" data-menu="delete">删除</button>';document.body.appendChild(menu);menu.querySelector('[data-menu=rename]').onclick=()=>{closeChatMenu();renameMasterChat(chatId)};menu.querySelector('[data-menu=delete]').onclick=()=>{closeChatMenu();deleteMasterChat(chatId)}}
   document.addEventListener('click',e=>{if(!e.target.closest('#chatContextMenu'))closeChatMenu()});
@@ -453,7 +458,7 @@
   }
 
   const admin=$('#deviceModal'), tokenDialog=$('#deviceTokenDialog'), filters=$('#auditFilters');
-  const adminTabs=[$('#devicesTab'),$('#pluginsTab'),$('#auditTab')];
+  const adminTabs=[$('#devicesTab'),$('#pluginsTab'),$('#auditTab'),$('#worktreesTab')];
   const actions={approve:'批准',disable:'禁用',revoke:'吊销','restart-worker':'重启 Worker',token:'签发独立 Token'};
   let adminRequest=0;
   function adminValue(value){
@@ -532,6 +537,7 @@
   };
   async function loadAdmin(message=''){
     const ticket=++adminRequest, audit=!$('#auditPanel').hidden;
+    if(!$('#worktreesPanel').hidden)return loadWorktrees(ticket,message);
     if(!$('#pluginsPanel').hidden)return loadPlugins(ticket,message);
     const target=$(audit?'#auditRows':'#devicesPanel');
     const params=new URLSearchParams();
@@ -547,6 +553,9 @@
       const summary=audit?(rows.length?`最近 ${rows.length} 条记录`:'暂无匹配的审计记录'):(rows.length?`共 ${rows.length} 台设备`:'暂无已登记设备');
       note('#adminStatus',message+summary);
     }catch(e){if(ticket===adminRequest)note('#adminStatus',message+'加载失败：'+e.message,'error')}
+  }
+  async function loadWorktrees(ticket,message=''){
+    try{const data=await api('/api/worktrees');if(ticket!==adminRequest||!admin.open)return;const rows=data.worktrees||[];$('#worktreeRows').innerHTML=rows.length?rows.map(w=>`<article class="device-card" style="padding:12px;margin-bottom:8px"><strong>${esc(w.branch||'')}</strong> ${badge(w.status)}<div class="note">${esc(w.worktree_path||'')}</div><div class="device-actions"><button class="action" data-wt-merge="${esc(w.id)}">合入主分支</button><button class="action" data-wt-clean="${esc(w.id)}">安全清理</button></div></article>`).join(''):'<div class="needs-empty">暂无 Worktree 记录</div>';note('#adminStatus',message+`共 ${rows.length} 个 Worktree`)}catch(e){if(ticket===adminRequest)note('#adminStatus',e.message,'error')}
   }
   function switchAdminTab(tab){
     for(const button of adminTabs){
@@ -573,6 +582,7 @@
   $('#closeDevices').onclick=()=>admin.close();
   admin.onclose=()=>{adminRequest++;filters.reset();pluginRows.replaceChildren();pluginSlot.replaceChildren();$('#devicesPanel').replaceChildren();$('#auditRows').replaceChildren()};
   $('#refreshAdmin').onclick=()=>loadAdmin();
+  $('#worktreeRows').onclick=async e=>{const merge=e.target.closest('[data-wt-merge]'),clean=e.target.closest('[data-wt-clean]');try{if(merge)await api('/api/worktrees/'+encodeURIComponent(merge.dataset.wtMerge)+'/merge',{method:'POST'});if(clean)await api('/api/worktrees/'+encodeURIComponent(clean.dataset.wtClean)+'/cleanup',{method:'POST',body:JSON.stringify({force:false})});loadAdmin()}catch(err){note('#adminStatus',err.message,'error')}};
   filters.onsubmit=e=>{e.preventDefault();loadAdmin()};
   filters.onreset=()=>{if(admin.open)queueMicrotask(()=>loadAdmin())};
   $('#devicesPanel').onclick=async e=>{

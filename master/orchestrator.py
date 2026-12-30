@@ -320,6 +320,10 @@ class Orchestrator:
             if decision not in {"PASS", "REJECT"}:
                 raise ValueError("decision must be PASS or REJECT")
             feedback = str(feedback or "")
+            annotations = self.db.list_annotations(pipeline_id, subtask_id, unresolved_only=True) if hasattr(self.db, "list_annotations") else []
+            if decision == "REJECT" and annotations:
+                inline = "\n".join(f"{a['file_path']}:{a['line_number']} -> {a['comment']}" for a in annotations)
+                feedback = (feedback + "\n" if feedback else "") + "Inline diff annotations:\n" + inline
             round_no = int(subtask.get("attempt") or 0)
             self.db.add_review(pipeline_id, subtask_id, round_no, decision, feedback, {"reviewer_slot": reviewer_slot})
             self._message(pipeline_id, subtask_id, reviewer_slot, "reviewer", subtask.get("coder_slot_id", ""), "review_pass" if decision == "PASS" else "review_reject", f"Reviewer {decision}：{feedback or '无附加意见'}")
@@ -483,6 +487,10 @@ class Orchestrator:
                 "agent_backend": pipeline.get("agent_backend", ""),
                 "feedback": subtask.get("review_feedback", ""),
             }
+            annotations = self.db.list_annotations(pipeline["pipeline_id"], subtask["subtask_id"], unresolved_only=True) if hasattr(self.db, "list_annotations") else []
+            if annotations:
+                payload["diff_annotations"] = annotations
+                payload["feedback"] = (payload.get("feedback", "") + "\n" if payload.get("feedback") else "") + "Inline diff annotations:\n" + "\n".join(f"{a['file_path']}:{a['line_number']} -> {a['comment']}" for a in annotations)
             self.assignments[task_id] = {"pipeline_id": pipeline["pipeline_id"], "kind": "coder", "subtask_id": subtask["subtask_id"], "slot_id": slot["slot_id"]}
             if await self.dispatch_agent(slot, task_id, "coder", payload):
                 subtask["status"] = "coding"
