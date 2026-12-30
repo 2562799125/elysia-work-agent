@@ -14,7 +14,7 @@ class AdapterRegistryTests(unittest.TestCase):
     def test_builtin_registry_and_aliases(self):
         ids = [item["id"] for item in available_agent_backends()]
         self.assertEqual(ids, [
-            "api", "cli:codebuddy", "cli:codex", "cli:claude", "cli:gemini", "cli:aider",
+            "api", "cli:codebuddy", "cli:codex", "cli:claude", "cli:gemini", "cli:aider", "cli:agy",
         ])
         self.assertEqual(canonical_backend("internal"), "api")
         self.assertEqual(canonical_backend("cli", "codex"), "cli:codex")

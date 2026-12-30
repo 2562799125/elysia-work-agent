@@ -98,7 +98,7 @@ if not _db_path.is_absolute():
 DB_PATH = str(_db_path.resolve())
 API_KEYS = [x.strip() for x in os.getenv("API_KEYS", os.getenv("DEEPSEEK_KEYS", "")).split(",") if x.strip()]
 API_BASE_URL = os.getenv("API_BASE_URL", os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")).rstrip("/")
-ALLOWED_CHAT_BRAINS = {"codex", "gemini", "antigravity"}
+ALLOWED_CHAT_BRAINS = {"codex", "gemini", "antigravity", "agy"}
 
 
 # MCP client configuration is deliberately kept separate from the public API
@@ -1139,7 +1139,7 @@ async def list_master_chats() -> dict[str, Any]:
 async def create_master_chat(payload: dict[str, Any]) -> dict[str, Any]:
     brain = str(payload.get("brain") or "").strip().lower()
     if brain not in ALLOWED_CHAT_BRAINS:
-        raise HTTPException(400, "brain must be one of codex, gemini, antigravity")
+        raise HTTPException(400, "brain must be one of codex, gemini, agy, antigravity")
     return {"chat": state.db.create_master_chat(brain, payload.get("title"))}
 
 
@@ -1212,6 +1212,21 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str) -> None
                 reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
                 if not reply_text:
                     reply_text = f"codex exec 已完成（exit={proc.returncode}）"
+        elif brain == "agy":
+            from worker.agent_runner import _find_cli
+
+            agy_bin = _find_cli("agy")
+            if not agy_bin:
+                raise RuntimeError("未检测到本机 agy CLI")
+            proc = await asyncio.create_subprocess_exec(
+                agy_bin, "-p", prompt, "--mode", "plan", "--output-format", "text",
+                "--print-timeout", "120s",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+            reply_text = (out.decode("utf-8", errors="replace").strip()
+                          or err.decode("utf-8", errors="replace").strip()
+                          or f"agy 已完成（exit={proc.returncode}）")
         elif brain == "gemini":
             import shutil
             gemini_bin = shutil.which("gemini")
@@ -1249,7 +1264,7 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
         await state.broadcast({"type": "master_chat_pending", "chat_id": chat_id, "brain": "antigravity", "message": message})
         response["status"] = "waiting_bridge"
         response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
-    elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini"}:
+    elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini", "agy"}:
         asyncio.create_task(_auto_reply_master_chat(chat_id, chat["brain"], content))
         response["status"] = "auto_replying"
     return response

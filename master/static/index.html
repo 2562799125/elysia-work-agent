@@ -298,7 +298,7 @@
         </div>
         <div class="workspace-actions">
           <select id="workspaceBackendSelect" class="workspace-select" title="切换当前槽位的 Agent 后端">
-            <option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option>
+            <option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:agy">Antigravity CLI (agy)</option><option value="cli:aider">Aider CLI</option>
           </select>
           <button id="focusKill" type="button" class="danger-button" disabled>强行终止</button>
           <div class="transcript-switch" aria-label="日志视图">
@@ -334,7 +334,7 @@
                 <strong id="masterChatTitle">统一总控指令台</strong>
                 <span id="masterChatSession" class="note">已就绪 · Codex</span>
                 <button id="toggleChatRail" type="button" aria-controls="cliChatSidebar" aria-expanded="true">会话</button>
-                <select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option></select>
+                <select id="masterChatBrain" aria-label="总控大脑"><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option><option value="agy">Antigravity CLI (agy)</option></select>
                 <button id="togglePipeline" type="button" aria-controls="cliPipelineRow" aria-expanded="false">流水线</button>
               </div>
               <div id="masterChatMessages" class="master-chat-messages"></div>
@@ -445,7 +445,7 @@
         <div class="card-title-wrap"><div class="slot-card-title slot-id"></div><div class="slot-card-sub"><span class="role"></span><span>·</span><span class="hostname"></span><span>·</span><span class="workspace-path workspace"></span></div></div>
         <div class="slot-card-status"><span class="slot-status">offline</span></div>
       </div>
-      <div class="slot-card-tools"><span class="phase-label">阶段 <strong class="phase">空闲</strong></span><span class="current-command"></span><select class="slot-backend" title="为该槽位单独选择执行后端"><option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:aider">Aider CLI</option></select></div>
+      <div class="slot-card-tools"><span class="phase-label">阶段 <strong class="phase">空闲</strong></span><span class="current-command"></span><select class="slot-backend" title="为该槽位单独选择执行后端"><option value="">后端随槽位</option><option value="api">API 号卡池</option><option value="cli:codebuddy">WorkBuddy</option><option value="cli:codex">Codex CLI</option><option value="cli:claude">Claude Code</option><option value="cli:gemini">Gemini CLI</option><option value="cli:agy">Antigravity CLI (agy)</option><option value="cli:aider">Aider CLI</option></select></div>
       <div class="slot-card-body"><pre class="terminal logs hidden"></pre><div class="transcript"></div></div>
       <div class="slot-card-foot"><button type="button" class="log-toggle">原始终端</button><span class="foot-hint">Transcript · 实时日志</span><form class="task-form" autocomplete="off"><input name="subdir" placeholder="子目录"><input name="command" required placeholder="单条命令"><button type="submit" class="run-btn">下发</button></form><button type="button" class="danger-button kill-btn" hidden>终止</button></div>
     </article>
@@ -538,7 +538,7 @@
   async function api(path,opt={}){opt.headers={...(opt.body?{'Content-Type':'application/json'}:{}),...auth(),...(opt.headers||{})};const r=await fetch(path,opt);if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(typeof d.detail==='string'?d.detail:'HTTP '+r.status)}return r.status===204?null:r.json()}
   function setConn(text,ok=false){const el=$('#connState');el.className='status-pill '+(ok?'connected':'disconnected');el.innerHTML=`<span class="status-indicator"></span><span>${esc(text)}</span>`}
   function note(selector,text='',tone=''){const el=$(selector);if(!el)return;el.textContent=text;el.dataset.tone=tone}
-  const backendLabel=id=>{const value=String(id||'');const builtin={api:'API 号卡池','cli:codebuddy':'WorkBuddy','cli:codex':'Codex CLI','cli:claude':'Claude Code','cli:gemini':'Gemini CLI','cli:aider':'Aider CLI'};return builtin[value]||state.backends.find(x=>x.id===value)?.label||value||'默认'};
+  const backendLabel=id=>{const value=String(id||'');const builtin={api:'API 号卡池','cli:codebuddy':'WorkBuddy','cli:codex':'Codex CLI','cli:claude':'Claude Code','cli:gemini':'Gemini CLI','cli:agy':'Antigravity CLI (agy)','cli:aider':'Aider CLI'};return builtin[value]||state.backends.find(x=>x.id===value)?.label||value||'默认'};
   const phaseLabel=value=>({planner:'规划',coder:'编码',reviewer:'审查',command:'命令',agent:'AI 对话',executing:'执行中'}[String(value||'').toLowerCase()]||String(value||'日志'));
   const stageFor=slot=>slot.current_stage||slot.phase||slot.current_phase||(slot.status==='idle'?'空闲':slot.status||'未知');
   const enabled=p=>p.enabled!==false&&p.enabled!==0&&p.status!=='disabled';
@@ -586,7 +586,7 @@
   document.addEventListener('click',e=>{if(!e.target.closest('#chatContextMenu'))closeChatMenu()});
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeChatMenu()});
   async function renameMasterChat(id){const current=state.masterChats.find(c=>c.chat_id===id);const title=prompt('输入新的会话名称',current?.title||'');if(!title||!title.trim())return;try{const d=await api('/api/chats/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify({title:title.trim()})});const row=state.masterChats.find(c=>c.chat_id===id);if(row)Object.assign(row,d.chat);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===id)state.selectedMasterChat={...state.selectedMasterChat,...d.chat};renderMasterChat()}catch(e){alert('重命名失败：'+e.message)}}
-  function brainDisplay(brain){const b=String(brain||'').toLowerCase();return b==='antigravity'?'Antigravity':b==='gemini'?'Gemini':'Codex'}
+  function brainDisplay(brain){const b=String(brain||'').toLowerCase();return b==='antigravity'?'Antigravity':b==='agy'?'Antigravity CLI (agy)':b==='gemini'?'Gemini':'Codex'}
   function syncCliBrainOptions(preferred){
     const select=$('#masterChatBrain');
     const online=[...state.slots.values()].filter(slot=>slot.status!=='offline');

@@ -7,7 +7,6 @@ import errno
 import inspect
 import os
 import re
-import shutil
 import signal
 import struct
 import sys
@@ -16,9 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 if __package__:
-    from .agent_runner import probe_backends
+    from .agent_runner import _find_cli, probe_backends
 else:
-    from agent_runner import probe_backends
+    from agent_runner import _find_cli, probe_backends
 
 WINDOWS = os.name == "nt"
 if not WINDOWS:
@@ -26,7 +25,7 @@ if not WINDOWS:
     import pty
     import termios
 
-CLI_NAMES = ("codex", "claude", "gemini", "codebuddy", "aider")
+CLI_NAMES = ("codex", "claude", "gemini", "codebuddy", "aider", "agy")
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-Z\\-_])")
 SECRET = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY|AUTH|COOKIE|PROXY|DATABASE_URL|^HUB_|^CODEX_MAC_", re.I)
 
@@ -37,7 +36,7 @@ def commands():
         name = row.get("executable")
         if (name in CLI_NAMES and row["id"] == "cli:" + name
                 and row["installed"] and row["available"]):
-            path = shutil.which(name)
+            path = _find_cli(name)
             if path and os.path.isabs(path):
                 result[row["id"]] = [path]
     if os.getenv("AGENT_PTY_ALLOW_SHELL") == "1":

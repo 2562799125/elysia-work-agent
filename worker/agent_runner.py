@@ -64,6 +64,9 @@ register_agent_adapter(AgentAdapter("cli:gemini", "Gemini CLI", "gemini",
                                     lambda prompt, test: ["gemini", "-p", prompt]))
 register_agent_adapter(AgentAdapter("cli:aider", "Aider CLI", "aider",
                                     lambda prompt, test: ["aider", "--yes", "--message", prompt]))
+register_agent_adapter(AgentAdapter("cli:agy", "Antigravity CLI (agy)", "agy",
+                                    lambda prompt, test: ["agy", "-p", prompt, "--mode", "accept-edits",
+                                                          "--output-format", "text"]))
 
 
 _PLUGIN_RECORDS: list[dict[str, Any]] = []
@@ -112,6 +115,16 @@ def available_agent_backends() -> list[dict[str, str]]:
             *({"id": key, "label": value.label} for key, value in AGENT_ADAPTERS.items())]
 
 
+def _find_cli(executable: str) -> str | None:
+    path = shutil.which(executable)
+    if path:
+        return path
+    candidate = Path.home() / ".local" / "bin" / executable
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
 def probe_backends() -> list[dict[str, Any]]:
     """Report local capabilities without running commands or opening credentials."""
     rows = []
@@ -119,12 +132,15 @@ def probe_backends() -> list[dict[str, Any]]:
         key = item["id"]
         adapter = AGENT_ADAPTERS.get(key)
         executable = adapter.executable if adapter else ""
-        installed = bool(shutil.which(executable)) if adapter else True
+        installed = bool(_find_cli(executable)) if adapter else True
         auth = None
         if key == "cli:codex":
             root = Path.home() / ".codex"
             auth = ("OPENAI_API_KEY" in os.environ or (root / "auth.json").is_file()
                     or (root / "config.toml").is_file())
+        elif key == "cli:agy":
+            root = Path.home() / ".gemini" / "antigravity-cli"
+            auth = (root / "settings.json").is_file() or (root / "jetski_state.pbtxt").is_file()
         available = installed and auth is not False
         reason = "未安装" if not installed else "缺认证" if auth is False else ""
         rows.append(dict(item, kind="cli" if adapter else "api", executable=executable,
@@ -644,6 +660,8 @@ class AgentRunner:
                 # A custom executable may replace a registered executable while
                 # retaining the platform's argument contract.
                 args[0] = cli
+            if backend_id == "cli:agy" and args[0] == "agy":
+                args[0] = _find_cli("agy") or "agy"
         if os.name == "nt":
             return subprocess.list2cmdline(args)
         return shlex.join(args)

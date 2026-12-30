@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from master import main
-from worker import pty_manager
+from worker import agent_runner, pty_manager
 from worker.worker import WorkerClient
 
 
@@ -194,7 +194,11 @@ def test_global_cli_hub_contract():
     assert 'openBrainApp' not in html
     brains = hero.split('id="masterChatBrain"', 1)[1].split('</select>', 1)[0]
     assert 'value="antigravity"' not in brains
-    assert brains.count('<option') == 2
+    assert brains.count('<option') == 3
+    assert 'value="agy">Antigravity CLI (agy)' in brains
+    assert "agy" in pty_manager.CLI_NAMES
+    assert "cli:agy" in agent_runner.AGENT_ADAPTERS
+    assert "agy" in main.ALLOWED_CHAT_BRAINS
     assert 'value="codex">Codex CLI' in brains and 'value="gemini">Gemini CLI' in brains
     assert 'syncCliBrainOptions' in html
     assert '桌面端历史 · Antigravity（只读）' in html
