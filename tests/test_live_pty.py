@@ -445,3 +445,35 @@ def test_pty_db_output_limits_and_metadata_update(tmp_path):
     assert record["status"] == "stopped"
     assert record["output_text"] == "界" * 65536
     assert record["output_raw"] == "x" * 131072
+
+
+def test_cli_waiting_and_layout_contract():
+    html = (Path(__file__).resolve().parents[1] / "master/static/index.html").read_text()
+    for needle in (
+        ".cli-card.needs-input", "cli-needs-dot", "待确认", "需要确认",
+        r"\(y\/n\)", r"\[y\/n\]", "是否允许", "press enter", "t.output.slice(-600)",
+        "clearTimeout(t.needsTimer)", "},1500)", "t.needsReason", "t.needsInput",
+        "Notification.permission==='granted'", "!t.notified.has(t.needsSig)",
+        "t.notified.add(t.needsSig)", "state.approvals.length+waiting.length",
+        "$('#approvalInbox')", "data-pty-jump", "focusWaiting(", "去处理",
+        ".cli-resizer", "--cli-drawer-width", "splitter.onpointerup",
+        "Math.max(320,Math.min(720", "sendPtyResize(t,true)",
+        "localStorage.setItem('agentWorkbenchDrawerWidth'", "localStorage.setItem('agentWorkbenchCliCols'",
+    ):
+        assert needle in html
+    for value in ("auto", "1", "2", "3"):
+        assert f'data-cli-cols="{value}"' in html
+
+
+def test_cli_preview_and_history_contract():
+    html = (Path(__file__).resolve().parents[1] / "master/static/index.html").read_text()
+    for needle in (
+        'id="cliPreviewDrawer"', 'id="cliPreviewFrame"', 'referrerpolicy="no-referrer"',
+        'sandbox="allow-same-origin allow-scripts allow-forms"', "new URL(value)",
+        "url.protocol==='http:'||url.protocol==='https:'", "try{doc=frame.contentDocument}catch",
+        "跨域页面受浏览器安全策略限制", "2px solid #2563eb", "el.outerHTML.slice(0,400)",
+        "t.draft=input.value", 'id="cliHistoryModal"', "/api/pty/sessions?limit=30",
+        "terminalUrl(row,'status?session_id='+encodeURIComponent(row.session_id))",
+        "stripAnsi(data.buffered_output||data.buffered_raw)", "查看回放",
+    ):
+        assert needle in html

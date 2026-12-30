@@ -180,6 +180,38 @@
     .cli-tab.active button,.cli-tabs [data-cli-new]{color:#1d4ed8;font-weight:600}
     .cli-tabs [data-cli-new]{border:1px solid #bfdbfe;border-radius:8px}
     .cli-tabs [data-cli-close]:hover{color:#be123c}
+    .cli-card.needs-input{border-color:#e7a124;animation:cliWaiting 2s ease-in-out infinite}
+    @keyframes cliWaiting{50%{border-color:#facc65;box-shadow:0 0 0 2px #fbbf2433}}
+    @media(prefers-reduced-motion:reduce){.cli-card.needs-input{animation:none}}
+    .cli-needs-pill{background:#fef3c7;color:#92400e;padding:3px 7px;border-radius:99px;font-size:10px;white-space:nowrap}
+    .cli-tab-dot{pointer-events:none}
+    .cli-needs-dot{color:#d97706}
+    .cli-split .cli-card{min-height:fit-content;min-width:0}
+    .cli-card-head{flex-wrap:wrap}.cli-card-foot textarea{min-width:0}
+    #cliHubToolbar [data-cli-cols]{padding:0 7px;height:26px;border:none}
+    .cli-split{display:flex;min-height:0;flex:1;overflow:auto}
+    .cli-split .cli-hub-grid{min-width:min(310px,100%);grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));padding:2px}
+    .cli-split .cli-hub-grid.manual{grid-template-columns:repeat(var(--cli-cols),minmax(300px,1fr))}
+    .cli-split .cli-hub-grid.single{grid-template-columns:minmax(0,1fr)}
+    .cli-split .cli-drawer{position:static;flex:0 0 min(var(--cli-drawer-width,420px),100%);height:auto;min-width:0;border:1px solid #dbe4f0;border-radius:12px;padding:12px;box-shadow:none}
+    .cli-resizer{flex:0 0 14px;display:grid;place-items:center;cursor:col-resize;touch-action:none}
+    .cli-resizer:before{content:"";width:4px;height:56px;background:#cbd5e1;border-radius:9px}
+    .cli-resizer:is(:hover,:focus,:active):before{background:#2563eb}
+    .cli-split.dragging{user-select:none}.dragging iframe{pointer-events:none}
+    #cliPreviewDrawer{display:flex;flex-direction:column;gap:10px}
+    #cliPreviewStatus:empty{display:none}
+    #cliPreviewStatus.cli-muted{margin:0;padding:6px;border:0}
+    #cliPreviewFrame{flex:1;width:100%;min-height:200px;border:1px solid #e2e8f0;border-radius:8px;background:white}
+    .cli-drawer button,#cliHistoryModal button,#cliPreviewUrl{font-size:12px;padding:6px 9px;border:1px solid #d6e0ee;color:#334155;background:#fff;border-radius:7px}
+    .cli-drawer button:hover,#cliHistoryModal button:hover,#cliPick[aria-pressed=true]{background:#eff6ff;color:#1d4ed8;border-color:#93c5fd}
+    #cliPreviewUrl{flex:1;min-width:145px}
+    #cliHistoryModal{margin:auto;width:min(900px,94vw);max-height:90vh;padding:20px;background:white;color:#192d46;border:1px solid #dbe4f0;border-radius:16px;box-shadow:0 18px 60px #192d4626}
+    #cliHistoryModal::backdrop{background:#192d4640}
+    #cliHistoryList{max-height:36vh;overflow:auto;margin:12px 0}
+    .cli-history-row{display:grid;grid-template-columns:1fr 1fr 1.3fr .8fr 1.5fr auto;align-items:center;gap:8px;font-size:12px;padding:10px 4px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere}
+    .cli-history-row:focus-within{background:#eff6ff}
+    #cliReplay{white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:32vh;background:#f8fafc;padding:12px;border-radius:8px;font:12px/1.6 ui-monospace,monospace}
+    @media(max-width:720px){.cli-history-row{grid-template-columns:repeat(3,1fr)}}
   </style>
 <link rel="stylesheet" href="/static/vendor/xterm.css">
 </head>
@@ -261,14 +293,39 @@
           <div class="focus-mode-hint"><span>桌面端 / MCP 编排</span><button id="switchCliShortcut" type="button">切到 CLI 直控</button></div>
           <div id="focusSlot" class="focus-slot"><div class="empty-slots">从左侧选择一个 Agent，开始查看它的工作流</div></div></div>
         <div id="cliHubView" class="cli-hub-view" hidden>
-          <div class="cli-hub-toolbar">
+          <div class="cli-hub-toolbar" id="cliHubToolbar">
             <div class="cli-layout-toggle" role="group" aria-label="CLI 布局"><button type="button" data-cli-layout="grid" class="active">并排平铺</button><button type="button" data-cli-layout="single">单端聚焦</button></div>
+            <div class="cli-layout-toggle" role="group" aria-label="平铺列数">
+              <button data-cli-cols="auto">自动</button><button data-cli-cols="1">1列</button><button data-cli-cols="2">2列</button><button data-cli-cols="3">3列</button>
+            </div>
+            <button id="cliPreviewOpen">预览</button><button id="cliHistoryOpen">历史会话</button>
             <input id="cliSubdir" placeholder="项目子目录（可选）" aria-label="项目子目录"><label><input type="checkbox" id="cliIsolate" checked> Worktree 隔离</label>
             <button id="cliStartAll" type="button">启动全部可用 CLI</button><button id="cliStopAll" type="button">全部停止</button><span id="cliCounter" class="cli-counter">运行中 0 / 支持 PTY 0 台</span>
           </div>
-          <div id="cliHubGrid" class="cli-hub-grid"></div>
-          <form id="cliBroadcastForm" class="cli-broadcast"><input id="cliBroadcastInput" required maxlength="16000" placeholder="输入命令或提示，群发给选中 CLI"><button type="submit">群发给选中 CLI</button><span id="cliBroadcastStatus" role="status"></span></form>
-          <aside id="cliDiffDrawer" class="cli-drawer" hidden><div class="diff-drawer-head"><strong>Diff 审查 · <span data-diff-slot></span></strong><span class="diff-branch" data-diff-branch>无分支</span><button type="button" data-diff-refresh>刷新</button><button type="button" data-diff-merge>合并分支 (--no-commit)</button><button type="button" data-diff-cleanup>清理 Worktree</button><button type="button" data-diff-close>关闭</button></div><div class="diff-drawer-error" data-diff-error></div><div class="diff-files" data-diff-files></div><div class="diff-viewer" data-diff-viewer><div class="cli-muted">当前目录暂无未提交改动</div></div><div class="diff-annotate"><input data-diff-file placeholder="文件路径" readonly><input data-diff-line type="number" min="1" placeholder="行号" readonly><textarea data-diff-comment rows="3" placeholder="写入行级审查意见"></textarea><button type="button" data-diff-send>发回此 CLI 返工</button><button type="button" data-diff-draft>加入待发草稿</button></div></aside>
+          <div class="cli-split">
+            <div id="cliHubGrid" class="cli-hub-grid"></div>
+            <div class="cli-resizer" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin="320" aria-valuemax="720" tabindex="0" hidden></div>
+            <aside id="cliDiffDrawer" class="cli-drawer" hidden><div class="diff-drawer-head"><strong>Diff 审查 · <span data-diff-slot></span></strong><span class="diff-branch" data-diff-branch>无分支</span><button type="button" data-diff-refresh>刷新</button><button type="button" data-diff-merge>合并分支 (--no-commit)</button><button type="button" data-diff-cleanup>清理 Worktree</button><button type="button" data-diff-close>关闭</button></div><div class="diff-drawer-error" data-diff-error></div><div class="diff-files" data-diff-files></div><div class="diff-viewer" data-diff-viewer><div class="cli-muted">当前目录暂无未提交改动</div></div><div class="diff-annotate"><input data-diff-file placeholder="文件路径" readonly><input data-diff-line type="number" min="1" placeholder="行号" readonly><textarea data-diff-comment rows="3" placeholder="写入行级审查意见"></textarea><button type="button" data-diff-send>发回此 CLI 返工</button><button type="button" data-diff-draft>加入待发草稿</button></div></aside>
+            <aside id="cliPreviewDrawer" class="cli-drawer" hidden>
+              <div class="diff-drawer-head"><strong>实时预览</strong><button id="cliPreviewClose">关闭</button></div>
+              <form id="cliPreviewForm" class="diff-drawer-head">
+                <input id="cliPreviewUrl" aria-label="预览地址" placeholder="http://localhost:5173" autocomplete="off">
+                <button>前往</button><button type="button" id="cliReload">刷新</button>
+                <button type="button" id="cliExternal">新窗口打开</button>
+                <button type="button" id="cliPick" aria-pressed="false">拾取元素 (Design Mode)</button>
+              </form>
+              <div id="cliPreviewStatus" role="status" class="cli-muted"></div>
+              <iframe id="cliPreviewFrame" title="网页预览" sandbox="allow-same-origin allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>
+            </aside>
+          </div>
+            <form id="cliBroadcastForm" class="cli-broadcast"><input id="cliBroadcastInput" required maxlength="16000" placeholder="输入命令或提示，群发给选中 CLI"><button type="submit">群发给选中 CLI</button><span id="cliBroadcastStatus" role="status"></span></form>
+          <dialog id="cliHistoryModal" aria-labelledby="cliHistoryTitle">
+            <div class="diff-drawer-head"><strong id="cliHistoryTitle">历史会话 · 最近 30 条</strong><button id="cliHistoryClose">关闭</button></div>
+            <div id="cliHistoryList"></div>
+            <div class="diff-drawer-head"><strong id="cliReplayTitle"></strong><button id="cliReplayCopy" hidden>复制</button></div>
+            <pre id="cliReplay" hidden></pre>
+            <div class="cli-muted">当前接口不支持直接新开同分支会话。可复制分支名，在新终端中手动切换。</div>
+          </dialog>
         </div>
         <div id="gridView" class="grid-view" hidden><div id="slotGrid" class="slot-grid"><div id="emptySlots" class="empty-slots">暂无 Worker 槽位</div></div></div>
         <div id="theaterView" class="theater-view" hidden><section class="topology-card"><div class="topology-head"><strong>协作拓扑</strong><span id="theaterStatus" class="note">选择流水线查看实时状态</span></div><svg class="topology-svg" viewBox="0 0 900 170" role="img" aria-label="Planner 到 Coder 到 Reviewer 的协作拓扑"><path id="edgePlannerCoder" class="topology-edge" d="M260 85 H640"/><path id="edgeCoderReviewer" class="topology-edge" d="M640 85 H260" transform="translate(0 0)"/><g id="topologyPlanner" class="topology-node"><circle cx="150" cy="85" r="20"/><text x="150" y="90">Planner</text></g><g id="topologyCoder" class="topology-node"><circle cx="450" cy="85" r="20"/><text x="450" y="90">Coder</text></g><g id="topologyReviewer" class="topology-node"><circle cx="750" cy="85" r="20"/><text x="750" y="90">Reviewer</text></g></svg></section><section class="chat-card"><div class="topology-head"><strong>Agent 群聊</strong><span class="note">当前流水线消息流</span></div><div id="chatMessages" class="chat-messages"><div class="needs-empty">从左侧选择流水线</div></div><form id="chatForm" class="chat-form"><input id="chatInput" required maxlength="4000" placeholder="给当前流水线发送指令或提问"><button type="submit">发送消息</button></form></section></div>
@@ -437,12 +494,16 @@
   function renderKeys(keys=[]){const el=$('#keyPool');if(!keys.length){el.innerHTML='<span class="pool-chip">尚未配置供应商</span>';return}el.innerHTML=keys.map(k=>{const secs=Math.ceil(Number(k.cooldown_remaining||0));const off=!enabled(k);const available=k.available!==false&&k.status!=='unavailable';const text=off?'停用':secs>0?`冷却 ${secs}s`:available?'可用':'不可用';return `<span class="pool-chip" title="${esc(k.name||'供应商')}"><span>${esc(k.name||'供应商')}</span><span style="color:${off?'#8e98a8':secs>0?'#f2c66d':available?'#65d69a':'#fb7185'}">${esc(text)}</span><span class="mono" style="color:#7d899b">${esc(k.masked_key||'••••')}</span></span>`}).join('')}
   function renderModels(providers){const models=[...new Set(providers.filter(enabled).flatMap(p=>p.chat_models??[...modelsOf(p),p.default_model]).filter(Boolean))].sort();const select=$('#modelSelect');const current=select.value;select.replaceChildren(new Option('模型自动匹配',''),...models.map(m=>new Option(m,m)));if(models.includes(current))select.value=current}
   function renderProviders(providers=[]){renderModels(providers);const list=$('#providerList');const next=providers.map(({id,name,masked_key,base_url,default_model,role_scope,priority,enabled,models})=>({id:String(id),name,masked_key,base_url,default_model,role_scope,priority,enabled,models}));state.providers=next;$('#providerCount').textContent=next.length;list.innerHTML=next.map(p=>{const on=enabled(p),models=modelsOf(p);return `<article class="provider-row"><div style="display:flex;gap:8px;align-items:center"><strong style="font-size:12px;margin-right:auto">${esc(p.name)}</strong><span style="font-size:10px;color:${on?'#65d69a':'#8e98a8'}">● ${on?'启用':'停用'}</span></div><div class="note" style="margin-top:4px">${esc(p.base_url)}</div><div class="note" style="margin-top:3px">${esc(p.masked_key||'未配置')} · ${esc(p.role_scope||'all')} · 优先级 ${esc(p.priority??100)}</div><div style="font-size:11px;color:#a5b4fc;margin-top:7px">默认模型 · ${esc(p.default_model||'自动匹配')}</div>${models.length?`<details class="note" style="margin-top:5px"><summary>已拉取 ${models.length} 个模型</summary>${esc(models.join(' · '))}</details>`:'<span class="note">未拉取模型</span>'}<div class="provider-actions"><button type="button" data-provider-edit="${esc(p.id)}">编辑</button><button type="button" data-provider-probe="${esc(p.id)}">测速</button><button type="button" data-provider-toggle="${esc(p.id)}">${on?'停用':'启用'}</button><button type="button" class="delete" data-provider-delete="${esc(p.id)}">删除</button></div></article>`}).join('')||'<div class="needs-empty">暂无供应商。填写名称、地址和 API Key 即可添加。</div>'}
-  function renderApprovals(items=[]){state.approvals=items||[];const section=$('#needsYouSection');const count=$('#approvalCount');count.textContent=state.approvals.length;count.classList.toggle('hot',state.approvals.length>0);section.classList.toggle('has-items',state.approvals.length>0);const box=$('#approvalInbox');if(!state.approvals.length){box.innerHTML='<div class="needs-empty">暂无需要你拍板的任务</div>';return}box.innerHTML=state.approvals.map(a=>`<article class="approval-card" data-approval="${esc(a.subtask_id)}"><strong>${esc(a.subtask?.title||a.subtask_id)}</strong><div class="approval-reason">${esc(a.reason||'需要人工确认')} · ${esc(a.kind||'人工审批')}</div>${a.diff?`<details style="margin-top:7px;font-size:10px"><summary>git diff 摘要</summary><pre class="terminal" style="height:auto;max-height:120px;margin-top:5px">${esc(String(a.diff).slice(0,5000))}</pre></details>`:''}${a.test_output?`<details style="margin-top:7px;font-size:10px"><summary>测试输出</summary><pre class="terminal" style="height:auto;max-height:90px;margin-top:5px">${esc(String(a.test_output).slice(0,4000))}</pre></details>`:''}<div class="approval-actions"><button type="button" class="approval-approve" data-id="${esc(a.subtask_id)}">批准通过</button><button type="button" class="approval-rework" data-id="${esc(a.subtask_id)}">打回重修</button><button type="button" class="approval-terminate" data-id="${esc(a.subtask_id)}">终止</button></div></article>`).join('');$$('.approval-approve',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'approve',''));$$('.approval-rework',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'rework',prompt('请填写整改意见（可留空）','')||''));$$('.approval-terminate',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'terminate',prompt('请填写终止原因（可留空）','')||''))}
+  function renderApprovals(items=[]){state.approvals=items||[];const section=$('#needsYouSection');const waiting=[...ptyMap.values()].flatMap(g=>[...g.sessions.values()].filter(t=>t.needsInput&&state.slots.has(t.id)));
+    const total=state.approvals.length+waiting.length;
+    const count=$('#approvalCount');count.textContent=total;count.classList.toggle('hot',total>0);section.classList.toggle('has-items',total>0);const box=$('#approvalInbox');if(!total){box.innerHTML='<div class="needs-empty">暂无需要你拍板的任务</div>';return}box.innerHTML=waiting.map((t,i)=>`<article class="approval-card"><strong>${esc(t.id)} · ${esc(t.info.backend||'CLI')} · ${esc(t.info.session_id.slice(0,6))}</strong>
+      <div class="approval-reason">${esc(t.needsReason)}</div><div class="approval-actions"><button data-pty-jump="${i}">去处理</button></div></article>`).join('')+state.approvals.map(a=>`<article class="approval-card" data-approval="${esc(a.subtask_id)}"><strong>${esc(a.subtask?.title||a.subtask_id)}</strong><div class="approval-reason">${esc(a.reason||'需要人工确认')} · ${esc(a.kind||'人工审批')}</div>${a.diff?`<details style="margin-top:7px;font-size:10px"><summary>git diff 摘要</summary><pre class="terminal" style="height:auto;max-height:120px;margin-top:5px">${esc(String(a.diff).slice(0,5000))}</pre></details>`:''}${a.test_output?`<details style="margin-top:7px;font-size:10px"><summary>测试输出</summary><pre class="terminal" style="height:auto;max-height:90px;margin-top:5px">${esc(String(a.test_output).slice(0,4000))}</pre></details>`:''}<div class="approval-actions"><button type="button" class="approval-approve" data-id="${esc(a.subtask_id)}">批准通过</button><button type="button" class="approval-rework" data-id="${esc(a.subtask_id)}">打回重修</button><button type="button" class="approval-terminate" data-id="${esc(a.subtask_id)}">终止</button></div></article>`).join('');$$('[data-pty-jump]',box).forEach(b=>b.onclick=()=>focusWaiting(waiting[b.dataset.ptyJump]));
+    $$('.approval-approve',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'approve',''));$$('.approval-rework',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'rework',prompt('请填写整改意见（可留空）','')||''));$$('.approval-terminate',box).forEach(b=>b.onclick=()=>resolveApproval(b.dataset.id,'terminate',prompt('请填写终止原因（可留空）','')||''))}
   async function resolveApproval(id,decision,feedback){try{const d=await api('/api/approvals/'+encodeURIComponent(id),{method:'POST',body:JSON.stringify({decision,feedback})});renderApprovals(d.approvals||[])}catch(e){alert('审批操作失败：'+e.message)}}
   function notifyApproval(){if(!state.approvals.length||!('Notification' in window))return;if(Notification.permission==='granted')new Notification('多 Agent 工作台有待确认任务',{body:state.approvals[0].reason||'请打开工作台处理'});else if(Notification.permission==='default')Notification.requestPermission()}
   function updateCard(card,slot){const status=slot.status||'offline';card.dataset.slot=slot.slot_id;card.querySelector('.slot-id').textContent=slot.slot_id||'未命名槽位';card.querySelector('.hostname').textContent=slot.host_name||slot.hostname||'未知主机';card.querySelector('.workspace').textContent=slot.workspace||'';card.querySelector('.role').textContent=slot.role||'general';card.querySelector('.slot-status').textContent=status;card.querySelector('.status-dot').className=`status-dot dot dot-${status}`;card.querySelector('.phase').textContent=phaseLabel(stageFor(slot));card.querySelector('.current-command').textContent=slot.current_command||slot.command||'';card.querySelector('.kill-btn').hidden=status!=='busy';card.querySelector('.run-btn').disabled=status==='busy';const select=card.querySelector('.slot-backend');const backend=slot.agent_backend||(slot.agent_mode==='cli'&&slot.agent_cli?`cli:${slot.agent_cli}`:(slot.agent_mode||''));select.innerHTML=backendOptions(slot);select.value=backend;const mode=state.slotLogMode.get(slot.slot_id)||'structured';const raw=card.querySelector('.logs'),transcript=card.querySelector('.transcript');raw.textContent=(slot.logs||[]).map(x=>typeof x==='string'?x:`[${x.stream||'stdout'}] ${x.line||''}`).join('\n');transcript.innerHTML=structuredHtml(slot.logs||[]);raw.classList.toggle('hidden',mode!=='raw');transcript.classList.toggle('hidden',mode==='raw');card.querySelector('.log-toggle').textContent=mode==='raw'?'对话气泡':'原始终端'}
   function createCard(slot){const frag=$('#slotTemplate').content.cloneNode(true);const card=frag.querySelector('.slot-card');updateCard(card,slot);card.onclick=e=>{if(e.target.closest('button,select,input,form,details'))return;selectSlot(slot.slot_id)};card.querySelector('.slot-backend').onchange=e=>setSlotBackend(slot.slot_id,e.target.value);card.querySelector('.log-toggle').onclick=e=>{e.stopPropagation();setLogMode(slot.slot_id,(state.slotLogMode.get(slot.slot_id)||'structured')==='raw'?'structured':'raw')};card.querySelector('.kill-btn').onclick=e=>{e.stopPropagation();killTask(slot.slot_id)};card.querySelector('.task-form').onsubmit=e=>{e.preventDefault();e.stopPropagation();const fd=new FormData(e.currentTarget);runTask(slot.slot_id,fd.get('command'),fd.get('subdir'))};return card}
-  function renderAgentList(){const list=$('#agentList');const slots=[...state.slots.values()];$('#slotCount').textContent=slots.length;if(!slots.length){list.innerHTML='<div class="needs-empty">等待 Worker 接入</div>';return}const groups=[['控制层（Planner / Reviewer）',slots.filter(s=>['planner','reviewer'].includes(String(s.role||'').toLowerCase()))],['执行节点（Coder）',slots.filter(s=>!['planner','reviewer'].includes(String(s.role||'').toLowerCase()))]];list.innerHTML=groups.filter(([,rows])=>rows.length).map(([label,rows])=>`<div class="agent-group"><div class="agent-group-title"><span>${esc(label)}</span><span>${rows.length}</span></div>${rows.map(s=>{const backend=s.agent_backend||(s.agent_mode==='cli'&&s.agent_cli?`cli:${s.agent_cli}`:s.agent_mode||'');const latest=[...state.pipelines.values()].sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0))[0];const role=String(s.role||'').toLowerCase();const external=backend==='external_mcp'||(latest&&(role==='planner'&&latest.planner_mode==='external'||role==='reviewer'&&latest.reviewer_mode==='external'));return `<button type="button" class="agent-row ${state.selectedSlotId===s.slot_id?'selected':''}" data-slot-id="${esc(s.slot_id)}"><span class="dot dot-${esc(s.status||'offline')}"></span><span class="row-main"><span class="row-name">${esc(s.slot_id)}</span><span class="row-sub">${esc(phaseLabel(stageFor(s)))} · ${esc(s.workspace||'未设置工作区')}</span></span><span class="row-meta"><span class="row-stage">${esc(s.status||'offline')}</span><span class="backend-badge">${external?'外部 MCP 接管':esc(backendLabel(backend))}</span>${['starting','running'].includes(s.pty_status?.status)?`<span class="pty-live-tag ${s.pty_status.status}">${s.pty_status.status==='running'?'PTY 运行中':'PTY 启动中'}${s.pty_status.active_count>1?' ×'+s.pty_status.active_count:''}</span>`:''}${state.selectedPlannerSlot===s.slot_id?'<span class="planner-pill">默认 Planner</span>':''}</span></button>`}).join('')}</div>`).join('');$$('.agent-row',list).forEach(row=>row.onclick=()=>selectSlot(row.dataset.slotId))}
+  function renderAgentList(){const list=$('#agentList');const slots=[...state.slots.values()];$('#slotCount').textContent=slots.length;if(!slots.length){list.innerHTML='<div class="needs-empty">等待 Worker 接入</div>';return}const groups=[['控制层（Planner / Reviewer）',slots.filter(s=>['planner','reviewer'].includes(String(s.role||'').toLowerCase()))],['执行节点（Coder）',slots.filter(s=>!['planner','reviewer'].includes(String(s.role||'').toLowerCase()))]];list.innerHTML=groups.filter(([,rows])=>rows.length).map(([label,rows])=>`<div class="agent-group"><div class="agent-group-title"><span>${esc(label)}</span><span>${rows.length}</span></div>${rows.map(s=>{const backend=s.agent_backend||(s.agent_mode==='cli'&&s.agent_cli?`cli:${s.agent_cli}`:s.agent_mode||'');const latest=[...state.pipelines.values()].sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0))[0];const role=String(s.role||'').toLowerCase();const external=backend==='external_mcp'||(latest&&(role==='planner'&&latest.planner_mode==='external'||role==='reviewer'&&latest.reviewer_mode==='external'));return `<button type="button" class="agent-row ${state.selectedSlotId===s.slot_id?'selected':''}" data-slot-id="${esc(s.slot_id)}"><span class="dot dot-${esc(s.status||'offline')}"></span><span class="row-main"><span class="row-name">${esc(s.slot_id)}</span><span class="row-sub">${esc(phaseLabel(stageFor(s)))} · ${esc(s.workspace||'未设置工作区')}</span></span><span class="row-meta">${[...ptyMap.get(s.slot_id)?.sessions.values()||[]].some(t=>t.needsInput)?'<span class="cli-needs-pill">待确认</span>':''}<span class="row-stage">${esc(s.status||'offline')}</span><span class="backend-badge">${external?'外部 MCP 接管':esc(backendLabel(backend))}</span>${['starting','running'].includes(s.pty_status?.status)?`<span class="pty-live-tag ${s.pty_status.status}">${s.pty_status.status==='running'?'PTY 运行中':'PTY 启动中'}${s.pty_status.active_count>1?' ×'+s.pty_status.active_count:''}</span>`:''}${state.selectedPlannerSlot===s.slot_id?'<span class="planner-pill">默认 Planner</span>':''}</span></button>`}).join('')}</div>`).join('');$$('.agent-row',list).forEach(row=>row.onclick=()=>selectSlot(row.dataset.slotId))}
   function roleWorkbench(slot){const role=String(slot.role||'').toLowerCase();if(role==='planner')return `<div class="role-workbench"><h2>规划工作台</h2><p>展示流水线需求、当前规划状态和子任务拆解。</p><div class="note">外部 MCP 接管时，请通过 <code>submit_plan</code> 提交规划，提交后自动进入 Coder 调度。</div>${[...state.pipelines.values()].filter(p=>p.status==='waiting_planner'||p.planner_slot===slot.slot_id).slice(0,5).map(p=>`<article class="pipeline-row"><b>${esc((p.requirement||'').slice(0,120))}</b><span>${esc(p.status||'')}</span><div>${(p.subtasks||[]).map(s=>`<div>${esc(s.title||'')} · ${esc(s.status||'')}</div>`).join('')}</div></article>`).join('')}</div>`;if(role==='reviewer')return `<div class="role-workbench"><h2>审查工作台</h2><p>待审与已审子任务、Git diff、测试输出和审批队列。</p><div class="note">外部 MCP 接管时，请通过 <code>submit_review</code> 提交 PASS 或 REJECT。</div>${[...state.pipelines.values()].filter(p=>(p.subtasks||[]).some(s=>['waiting_review','reviewing'].includes(s.status))).map(p=>`<article class="pipeline-row"><b>${esc((p.requirement||'').slice(0,120))}</b>${(p.subtasks||[]).map(s=>`<details><summary>${esc(s.title||'')} · ${esc(s.status||'')}</summary><pre>${esc(s.diff||'')}</pre><div>${esc(s.test_output||'')}</div><div class="annotation-form"><input data-ann-file placeholder="文件路径"><input data-ann-line type="number" min="1" placeholder="行号"><input data-ann-comment placeholder="行级意见"><button type="button" data-ann-submit="${esc(p.pipeline_id)}" data-ann-subtask="${esc(s.subtask_id)}">添加批注</button></div><div data-ann-list="${esc(s.subtask_id)}"></div></details>`).join('')}</article>`).join('')}</div>`;return ''}
   document.addEventListener('click',async e=>{const b=e.target.closest('[data-ann-submit]');if(!b)return;const box=b.closest('.annotation-form'),file=$('[data-ann-file]',box).value,line=Number($('[data-ann-line]',box).value),comment=$('[data-ann-comment]',box).value;if(!file||!line||!comment)return;try{await api(`/api/pipelines/${encodeURIComponent(b.dataset.annSubmit)}/subtasks/${encodeURIComponent(b.dataset.annSubtask)}/annotations`,{method:'POST',body:JSON.stringify({file_path:file,line_number:line,comment})});const list=b.parentElement.nextElementSibling;list.insertAdjacentHTML('beforeend',`<div>${esc(file)}:${line} → ${esc(comment)}</div>`);$('[data-ann-file]',box).value='';$('[data-ann-line]',box).value='';$('[data-ann-comment]',box).value='';}catch(err){note('#adminStatus',err.message,'error')}});
   function closeChatMenu(){const old=$('#chatContextMenu');if(old)old.remove()}
@@ -485,6 +546,7 @@
     if(!group.sessions.has(sid)){
       const info=slot.pty_status?.session_id===sid?{...slot.pty_status}:{status:'stopped',session_id:sid||null};
       group.sessions.set(sid,{id:slot.slot_id,info,seq:-1,raw:'',output:'',viewMode:'xterm',
+        needsInput:false,needsReason:'',needsSig:'',notified:new Set(),needsTimer:null,
         history:[],historyIdx:-1,draft:'',selectedBackend:'',term:null,fit:null,ro:null,lastSize:null,error:''});
     }
     return group.sessions.get(sid);
@@ -494,7 +556,7 @@
     const group=ptyGroup(slot);
     const tabs=[...group.sessions].filter(([sid])=>sid).map(([sid,t])=>
       `<span class="cli-tab ${sid===group.active?'active':''}">
-        <button type="button" data-cli-tab="${esc(sid)}" aria-pressed="${sid===group.active}" title="${esc(t.info.branch||t.info.cwd||sid)}">${isLive(t)?'●':'○'} ${esc(t.info.backend||'CLI')} · ${esc(sid.slice(0,6))}</button>
+        <button type="button" data-cli-tab="${esc(sid)}" aria-pressed="${sid===group.active}" title="${esc(t.info.branch||t.info.cwd||sid)}"><span class="cli-tab-dot ${t.needsInput?'cli-needs-dot':''}">${isLive(t)?'●':'○'}</span> ${esc(t.info.backend||'CLI')} · ${esc(sid.slice(0,6))}</button>
         <button type="button" data-cli-close="${esc(sid)}" aria-label="${isLive(t)?'停止':'关闭'}会话 ${esc(sid.slice(0,6))}">×</button>
       </span>`).join('');
     return `<div class="cli-tabs"><div class="cli-tab-list">${tabs}</div><button type="button" data-cli-new ${disabled?'disabled':''}>+ 新开会话</button></div>`;
@@ -516,6 +578,63 @@
     t.ro=new ResizeObserver(()=>{clearTimeout(t.resizeTimer);t.resizeTimer=setTimeout(()=>sendPtyResize(t),150);});t.ro.observe(host);sendPtyResize(t,true);
   }
   function updateCliOutput(t,card){const out=card?.querySelector('[data-cli-output]');if(!out)return;out.textContent=t.output||'';const host=card.querySelector('[data-cli-terminal]');out.hidden=!!host&&t.viewMode!=='text'&&!!t.term;if(host)host.hidden=t.viewMode==='text'||!t.term;}
+  function focusWaiting(t){
+    if(!state.slots.has(t.id))return;
+    ptyMap.get(t.id).active=t.info.session_id;
+    state.selectedSlotId=t.id;
+    $('#switchCliShortcut').click();
+    const card=$(`[data-cli-card="${CSS.escape(t.id)}"]`);
+    card?.scrollIntoView({block:'nearest'});
+    (card?.querySelector('[data-cli-input]')||card?.querySelector('[data-cli-key]'))?.focus();
+  }
+  // Update indicators in place so live output never replaces a focused composer or xterm.
+  function setWaiting(t,reason=''){
+    if(t.needsReason===reason)return;
+    t.needsReason=reason;
+    t.needsInput=!!reason;
+    const card=$(`[data-cli-card="${CSS.escape(t.id)}"]`);
+    if(card&&state.slots.has(t.id)){
+      const group=ptyMap.get(t.id);
+      if(group.active===t.info.session_id){
+        card.classList.toggle('needs-input',t.needsInput);
+        $('.cli-needs-pill',card)?.remove();
+        if(reason)$('.cli-status',card).insertAdjacentHTML('beforebegin','<span class="cli-needs-pill">需要确认</span>');
+      }
+      const dot=$(`[data-cli-tab="${CSS.escape(t.info.session_id)}"] .cli-tab-dot`,card);
+      dot?.classList.toggle('cli-needs-dot',t.needsInput);
+    }
+    renderAgentList();
+    renderApprovals(state.approvals);
+  }
+  const promptPattern=/\(y\/n\)|\[y\/n\]|\b(?:do you want to|press enter|enter to continue|approve this command)\b|\bproceed\s*\?|^\s*(?:[>❯›]\s*)?(?:allow|approve|deny)\b|是否允许|确认执行|请选择/i;
+  function checkWaiting(t){
+    clearTimeout(t.needsTimer);
+    setWaiting(t);
+    if(t.info.status!=='running')return;
+    t.needsTimer=setTimeout(()=>{
+      if(t.info.status!=='running')return;
+      if(t.afterInput===0)return;
+      const tail=t.output.slice(-600).slice(-(t.afterInput??600));
+      const lines=stripAnsi(tail).trimEnd().split(/[\r\n]+/);
+      const last=lines.pop().trim();
+      if(!last||/[⠁-⣿]/.test(last))return;
+      // Accept a question above a trailing choice menu, never an earlier question above ordinary logs.
+      const choice=/^\s*(?:[>❯›●○]|\d+[.)]|yes\b|no\b|allow\b|approve\b|deny\b)/i;
+      let prompt=last;
+      if(choice.test(last)){
+        while(lines.length&&choice.test(lines.at(-1)))prompt=lines.pop()+' '+prompt;
+        if(lines.length&&promptPattern.test(lines.at(-1)))prompt=lines.pop()+' '+prompt;
+      }
+      if(!promptPattern.test(prompt))return;
+      if(/^(?:\(y\/n\)|\[y\/n\])$/i.test(prompt))prompt=(lines.pop()||'')+' '+prompt;
+      t.needsSig=prompt.replace(/\s+/g,' ').trim();
+      setWaiting(t,t.needsSig.slice(-120));
+      if(window.Notification&&Notification.permission==='granted'&&!t.notified.has(t.needsSig)){
+        t.notified.add(t.needsSig);
+        try{new Notification(t.id+' · 需要确认',{body:t.needsReason})}catch{}
+      }
+    },1500);
+  }
   function terminalEvent(m){
     const slot=state.slots.get(m.slot_id)||{slot_id:m.slot_id},group=ptyGroup(slot);
     const t=ptyInfoFor(slot,m.session_id);
@@ -524,12 +643,17 @@
     if(m.type==='pty_output'){
       const raw=m.data??m.text??'';
       t.raw=(t.raw+raw).slice(-131072);
-      t.output=(t.output+(m.text??stripAnsi(raw))).slice(-65536);
+      const text=m.text??stripAnsi(raw);
+      t.output=(t.output+text).slice(-65536);
+      t.afterInput=Math.min(600,(t.afterInput??600)+text.length);
+      checkWaiting(t);
       if(t.term)t.term.write(raw);
       if(group.active===m.session_id)updateCliOutput(t,document.querySelector(`[data-cli-card="${CSS.escape(m.slot_id)}"]`));
       return;
     }
+    const oldStatus=t.info.status;
     t.info={...t.info,...m};
+    if(oldStatus!==t.info.status)checkWaiting(t);
     if(!group.active)group.active=m.session_id;
     const live=liveTerminals(slot);
     slot.pty_status={...(live.find(x=>x.info.status==='running')||live[0]||t).info,active_count:m.active_count??live.length};
@@ -552,8 +676,10 @@
           const t=ptyInfoFor(slot,info.session_id);
           const d=await api(terminalUrl(t,'status?session_id='+encodeURIComponent(info.session_id)));
           if(ticket!==group.ticket||(d.seq<t.seq&&!(d.seq===0&&d.pty_state.status==='stopped')))return;
-          const previousRaw=t.raw;
+          const previousRaw=t.raw,previousOutput=t.output,previousStatus=t.info.status;
           t.info=d.pty_state;t.seq=d.seq;t.raw=d.buffered_raw||'';t.output=d.buffered_output??stripAnsi(t.raw);
+          if(previousOutput!==t.output)t.afterInput=600;
+          if(previousOutput!==t.output||previousStatus!==t.info.status)checkWaiting(t);
           if(t.term&&t.raw!==previousRaw){t.term.reset();t.term.write(t.raw)}
         }));
       }catch(e){ptyInfoFor(slot).error=e.message}
@@ -563,7 +689,7 @@
   function cliStatusText(info){return ({running:'运行中 · pty',starting:'启动中',failed:'失败',stopped:'已停止'})[info?.status]||'已停止'}
   function cliChoices(slot){return (slot.effective_backends||[]).filter(r=>String(r.id||'').startsWith('cli:')&&r.available&&r.installed&&(!slot.pty_backends||slot.pty_backends.includes(r.id)))}
   function shortCwd(value){const s=String(value||'');return s.length>48?'…'+s.slice(-47):s}
-  function cliCard(slot){const t=ptyInfoFor(slot),info=t.info||{},choices=cliChoices(slot),disabled=!slot.capabilities?.includes('pty')||slot.status==='offline',backend=t.selectedBackend||info.backend||slot.recommended_backend||choices[0]?.id||'',branch=info.branch||'',cwd=shortCwd(info.cwd||'');return `<article class="cli-card ${state.selectedSlotId===slot.slot_id?'selected':''}" data-cli-card="${esc(slot.slot_id)}"><div class="cli-card-head"><input type="checkbox" data-cli-check ${ptyGroup(slot).checked?'checked':''} aria-label="选择 ${esc(slot.slot_id)}"><strong>${esc(slot.slot_id)}</strong><span class="cli-host">${esc(slot.host_name||slot.hostname||'未知主机')}</span>${branch?`<span class="cli-branch">⎇ ${esc(branch)}</span>`:''}<span class="cli-status ${esc(info.status||'stopped')}">${cliStatusText(info)}</span></div>${cliTabs(slot,disabled||!choices.length)}${cwd?`<div class="cli-card-subbar">${esc(cwd)}</div>`:''}${disabled?`<div class="cli-muted">${slot.status==='offline'?'Worker 已断开':'该节点暂不支持 PTY，请先同步 worker'}</div><pre class="cli-card-output" data-cli-output>${esc(t.output)}</pre>`:`<div class="cli-card-tools"><select data-cli-backend aria-label="${esc(slot.slot_id)} CLI" ${!choices.length?'disabled':''}>${choices.map(r=>`<option value="${esc(r.id)}" ${r.id===backend?'selected':''}>${esc(r.label||r.id)}${r.id===slot.recommended_backend?' · 推荐':''}</option>`).join('')||'<option>无可用 CLI</option>'}</select><button type="button" data-cli-diff>Diff 审查</button><button type="button" data-cli-interrupt ${info.status==='running'?'':'disabled'}>中断(Ctrl+C)</button><button type="button" data-cli-stop ${['running','starting'].includes(info.status)?'':'disabled'}>停止</button><button type="button" data-cli-expand>放大/还原</button><span class="pty-view-toggle"><button type="button" data-cli-view="xterm" class="${t.viewMode==='xterm'?'active':''}">真终端</button><button type="button" data-cli-view="text" class="${t.viewMode==='text'?'active':''}">精简文字</button></span></div><div class="cli-quick-keys">${[['Enter','\r'],['y','y\r'],['n','n\r'],['Tab','\t'],['Shift+Tab','\x1b[Z'],['Esc','\x1b'],['↑','\x1b[A'],['↓','\x1b[B'],['Ctrl+C','\x03']].map(([label,key])=>`<button type="button" data-cli-key="${esc(key)}">${label}</button>`).join('')}</div><div class="cli-card-terminal" data-cli-terminal></div><pre class="cli-card-output" data-cli-output>${esc(t.output||'')}</pre><div class="cli-card-error" data-cli-error>${esc(t.error||info.error||'')}</div><form class="cli-card-foot" data-cli-form><textarea data-cli-input rows="2" autocomplete="off" placeholder="输入消息，按 Enter 发送">${esc(t.draft||'')}</textarea><div class="cli-compose-actions"><button type="button" data-cli-template>模板</button><button type="submit" ${info.status==='running'?'':'disabled'}>发送</button></div></form>`}</article>`}
+  function cliCard(slot){const t=ptyInfoFor(slot),info=t.info||{},choices=cliChoices(slot),disabled=!slot.capabilities?.includes('pty')||slot.status==='offline',backend=t.selectedBackend||info.backend||slot.recommended_backend||choices[0]?.id||'',branch=info.branch||'',cwd=shortCwd(info.cwd||'');return `<article class="cli-card ${t.needsInput?'needs-input':''} ${state.selectedSlotId===slot.slot_id?'selected':''}" data-cli-card="${esc(slot.slot_id)}"><div class="cli-card-head"><input type="checkbox" data-cli-check ${ptyGroup(slot).checked?'checked':''} aria-label="选择 ${esc(slot.slot_id)}"><strong>${esc(slot.slot_id)}</strong><span class="cli-host">${esc(slot.host_name||slot.hostname||'未知主机')}</span>${branch?`<span class="cli-branch">⎇ ${esc(branch)}</span>`:''}${t.needsInput?'<span class="cli-needs-pill">需要确认</span>':''}<span class="cli-status ${esc(info.status||'stopped')}">${cliStatusText(info)}</span></div>${cliTabs(slot,disabled||!choices.length)}${cwd?`<div class="cli-card-subbar">${esc(cwd)}</div>`:''}${disabled?`<div class="cli-muted">${slot.status==='offline'?'Worker 已断开':'该节点暂不支持 PTY，请先同步 worker'}</div><pre class="cli-card-output" data-cli-output>${esc(t.output)}</pre>`:`<div class="cli-card-tools"><select data-cli-backend aria-label="${esc(slot.slot_id)} CLI" ${!choices.length?'disabled':''}>${choices.map(r=>`<option value="${esc(r.id)}" ${r.id===backend?'selected':''}>${esc(r.label||r.id)}${r.id===slot.recommended_backend?' · 推荐':''}</option>`).join('')||'<option>无可用 CLI</option>'}</select><button type="button" data-cli-diff>Diff 审查</button><button type="button" data-cli-interrupt ${info.status==='running'?'':'disabled'}>中断(Ctrl+C)</button><button type="button" data-cli-stop ${['running','starting'].includes(info.status)?'':'disabled'}>停止</button><button type="button" data-cli-expand>放大/还原</button><span class="pty-view-toggle"><button type="button" data-cli-view="xterm" class="${t.viewMode==='xterm'?'active':''}">真终端</button><button type="button" data-cli-view="text" class="${t.viewMode==='text'?'active':''}">精简文字</button></span></div><div class="cli-quick-keys">${[['Enter','\r'],['y','y\r'],['n','n\r'],['Tab','\t'],['Shift+Tab','\x1b[Z'],['Esc','\x1b'],['↑','\x1b[A'],['↓','\x1b[B'],['Ctrl+C','\x03']].map(([label,key])=>`<button type="button" data-cli-key="${esc(key)}">${label}</button>`).join('')}</div><div class="cli-card-terminal" data-cli-terminal></div><pre class="cli-card-output" data-cli-output>${esc(t.output||'')}</pre><div class="cli-card-error" data-cli-error>${esc(t.error||info.error||'')}</div><form class="cli-card-foot" data-cli-form><textarea data-cli-input rows="2" autocomplete="off" placeholder="输入消息，按 Enter 发送">${esc(t.draft||'')}</textarea><div class="cli-compose-actions"><button type="button" data-cli-template>模板</button><button type="submit" ${info.status==='running'?'':'disabled'}>发送</button></div></form>`}</article>`}
   function renderCliCard(id){
     const slot=state.slots.get(id);
     let card=document.querySelector(`[data-cli-card="${CSS.escape(id)}"]`);
@@ -571,12 +697,15 @@
     const group=ptyGroup(slot),t=ptyInfoFor(slot);
     const signature=JSON.stringify([group.active,slot.status,slot.capabilities,cliChoices(slot),[...group.sessions.values()].map(x=>x.info)]);
     if(card.dataset.signature!==signature){
+      const focused=card.querySelector('[data-cli-input]:focus');
       card.outerHTML=cliCard(slot);
       card=document.querySelector(`[data-cli-card="${CSS.escape(id)}"]`);
       card.dataset.signature=signature;
+      if(focused)card.querySelector('[data-cli-input]')?.focus({preventScroll:true});
       const activeTab=card.querySelector('.cli-tab.active');
       if(activeTab)activeTab.parentElement.scrollLeft=activeTab.offsetLeft-activeTab.parentElement.offsetLeft;
     }
+    card.classList.toggle('selected',state.selectedSlotId===id);
     mountTerminal(t,card);
     updateCliOutput(t,card);
   }
@@ -589,6 +718,11 @@
     const supported=slots.filter(s=>s.capabilities?.includes('pty')&&s.status!=='offline').length,running=slots.filter(s=>liveTerminals(s).some(t=>t.info.status==='running')).length;$('#cliCounter').textContent=`运行中 ${running} / 支持 PTY ${supported} 台`;}
   async function cliPost(id,action,body={},target){
     const slot=state.slots.get(id),group=ptyGroup(slot),t=target||ptyInfoFor(slot);
+    if(action==='input'){
+      clearTimeout(t.needsTimer);
+      t.afterInput=0;
+      setWaiting(t);
+    }
     if(action!=='start'){if(!isLive(t))return null;body.session_id=t.info.session_id}
     try{
       const d=await api(terminalUrl(t,action),{method:'POST',body:JSON.stringify(body)});
@@ -619,10 +753,210 @@
   function sendQuick(id,data){const t=ptyInfoFor(state.slots.get(id));if(t.info?.status==='running')return cliPost(id,'input',{data});}
   let diffContext=null;
   function diffLines(raw){let file='',line=0;return String(raw||'').split('\n').map((text,i)=>{if(text.startsWith('+++ b/'))file=text.slice(6);if(text.startsWith('@@')){const m=text.match(/\+(\d+)/);if(m)line=Number(m[1]);return {text,line:0,file,kind:'hunk',key:'h'+i};}const item={text,line:line||0,file,kind:text.startsWith('+')?'add':text.startsWith('-')?'del':'ctx',key:'l'+i};if(line)line++;return item;});}
-  function renderDiffDrawer(data){const d=$('#cliDiffDrawer'), files=data.files||[], viewer=$('[data-diff-viewer]',d);$('[data-diff-slot]',d).textContent=diffContext.slotId;$('[data-diff-branch]',d).textContent=data.branch||'无分支';$('[data-diff-files]',d).innerHTML=files.map((f,i)=>`<button type="button" class="diff-file" data-diff-file-jump="${esc(f.path)}"><span class="diff-status">${esc(f.status)}</span> ${esc(f.path)} <span class="diff-add-count">+${f.additions||0}</span>/<span class="diff-del-count">-${f.deletions||0}</span></button>`).join('')||'<span class="cli-muted">当前目录暂无未提交改动</span>';const rows=diffLines(data.diff);viewer.innerHTML=rows.length&&data.diff?rows.map(x=>`<div class="diff-line diff-${x.kind}" data-diff-path="${esc(x.file)}" data-diff-number="${x.line}"><span class="diff-ln">${x.line||''}</span><span class="diff-text">${esc(x.text)}</span></div>`).join(''):'<div class="cli-muted">当前目录暂无未提交改动</div>';d.hidden=false;}
-  async function loadCliDiff(){if(!diffContext)return;const d=$('#cliDiffDrawer');$('[data-diff-error]',d).textContent='读取中…';try{const q='?session_id='+encodeURIComponent(diffContext.sessionId||'');const data=await api('/api/slots/'+encodeURIComponent(diffContext.slotId)+'/pty/diff'+q);diffContext.data=data;renderDiffDrawer(data);$('[data-diff-error]',d).textContent=data.truncated?'Diff 已截断至 65536 字符':'';}catch(e){$('[data-diff-error]',d).textContent=e.message;}}
-  function openCliDiff(id){const slot=state.slots.get(id),t=ptyInfoFor(slot);diffContext={slotId:id,sessionId:t.info?.session_id||'',branch:t.info?.branch||''};loadCliDiff();}
-  $('#cliDiffDrawer').addEventListener('click',async e=>{const d=$('#cliDiffDrawer');const line=e.target.closest('.diff-line');if(line){$('[data-diff-file]',d).value=line.dataset.diffPath||'';$('[data-diff-line]',d).value=line.dataset.diffNumber||'';}const jump=e.target.closest('[data-diff-file-jump]');if(jump){const target=d.querySelector(`[data-diff-path="${CSS.escape(jump.dataset.diffFileJump)}"]`);target?.scrollIntoView({block:'center'});}if(e.target.matches('[data-diff-refresh]'))loadCliDiff();if(e.target.matches('[data-diff-close]'))d.hidden=true;if(e.target.matches('[data-diff-merge]')||e.target.matches('[data-diff-cleanup]')){if(!diffContext)return;const action=e.target.matches('[data-diff-merge]')?'merge':'cleanup';try{await api('/api/slots/'+encodeURIComponent(diffContext.slotId)+'/pty/worktree/'+action,{method:'POST',body:JSON.stringify({session_id:diffContext.sessionId,branch:diffContext.branch,force:false})});loadCliDiff();}catch(err){$('[data-diff-error]',d).textContent=err.message;}}if(e.target.matches('[data-diff-send]')||e.target.matches('[data-diff-draft]')){const file=$('[data-diff-file]',d).value,line=$('[data-diff-line]',d).value,comment=$('[data-diff-comment]',d).value.trim();if(!file||!line||!comment)return;const text=`请针对 ${file}:${line} 修改：${comment}\r`;const slot=state.slots.get(diffContext.slotId),t=ptyInfoFor(slot,diffContext.sessionId);if(e.target.matches('[data-diff-send]'))await cliPost(diffContext.slotId,'input',{session_id:diffContext.sessionId,data:text},t);else{const card=document.querySelector(`[data-cli-card="${CSS.escape(diffContext.slotId)}"]`),input=card?.querySelector('[data-cli-input]');if(input){input.value+=(input.value?'\n':'')+text;input.dispatchEvent(new Event('input',{bubbles:true}));}}}});
+  const splitter=$('.cli-resizer'),split=$('.cli-split'),preview=$('#cliPreviewDrawer');
+  let layoutTimer;
+  function resizeVisible(){
+    clearTimeout(layoutTimer);
+    layoutTimer=setTimeout(()=>{
+      for(const group of ptyMap.values()){
+        const t=group.sessions.get(group.active);
+        if(t?.host?.getClientRects().length)sendPtyResize(t,true);
+      }
+    },160);
+  }
+  function setColumns(value){
+    if(!['1','2','3'].includes(value))value='auto';
+    const grid=$('#cliHubGrid');
+    grid.classList.toggle('manual',value!=='auto');
+    grid.style.setProperty('--cli-cols',value);
+    $$('[data-cli-cols]').forEach(b=>{
+      b.classList.toggle('active',b.dataset.cliCols===value);
+      b.setAttribute('aria-pressed',b.dataset.cliCols===value);
+    });
+    resizeVisible();
+  }
+  setColumns(localStorage.getItem('agentWorkbenchCliCols'));
+  $$('[data-cli-cols]').forEach(b=>b.onclick=()=>{
+    localStorage.setItem('agentWorkbenchCliCols',b.dataset.cliCols);
+    setColumns(b.dataset.cliCols);
+    if($('#cliHubGrid').dataset.layout==='single')$('[data-cli-layout="grid"]').click();
+  });
+  function drawerWidth(px,save=false){
+    const width=Math.max(320,Math.min(720,Math.round(px)));
+    split.style.setProperty('--cli-drawer-width',width+'px');
+    splitter.setAttribute('aria-valuenow',width);
+    if(save){localStorage.setItem('agentWorkbenchDrawerWidth',width);resizeVisible()}
+  }
+  drawerWidth(Number(localStorage.getItem('agentWorkbenchDrawerWidth'))||420);
+  let dragWidth,dragX;
+  splitter.onpointerdown=e=>{
+    if(e.button!==0)return;
+    dragWidth=Number(splitter.getAttribute('aria-valuenow'));
+    dragX=e.clientX;
+    splitter.setPointerCapture(e.pointerId);
+    split.classList.add('dragging');
+  };
+  splitter.onpointermove=e=>{
+    if(splitter.hasPointerCapture(e.pointerId))drawerWidth(dragWidth+dragX-e.clientX);
+  };
+  splitter.onpointerup=splitter.onpointercancel=e=>{
+    splitter.releasePointerCapture(e.pointerId);
+    split.classList.remove('dragging');
+    drawerWidth(Number(splitter.getAttribute('aria-valuenow')),true);
+  };
+  splitter.onkeydown=e=>{
+    if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();
+    drawerWidth(Number(splitter.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?20:-20),true);
+  };
+  function showDrawer(drawer){
+    stopPicking();
+    $('#cliDiffDrawer').hidden=drawer!==$('#cliDiffDrawer');
+    preview.hidden=drawer!==preview;
+    splitter.hidden=!drawer;
+    split.scrollLeft=drawer?split.scrollWidth:0;
+    resizeVisible();
+  }
+  function selectCliCard(e){
+    const card=e.target.closest('[data-cli-card]');
+    if(!card||card.dataset.cliCard===state.selectedSlotId)return;
+    state.selectedSlotId=card.dataset.cliCard;
+    $$('.cli-card').forEach(c=>c.classList.toggle('selected',c===card));
+    renderAgentList();
+  }
+  $('#cliHubGrid').addEventListener('click',selectCliCard,true);
+  $('#cliHubGrid').addEventListener('focusin',selectCliCard);
+
+  const frame=$('#cliPreviewFrame'),address=$('#cliPreviewUrl'),pick=$('#cliPick'),previewStatus=$('#cliPreviewStatus');
+  let releasePicker,statusTimer;
+  function previewMessage(text,error=false){
+    clearTimeout(statusTimer);
+    previewStatus.className=error?'diff-drawer-error':'cli-muted';
+    previewStatus.textContent=text;
+  }
+  function previewURL(value){
+    try{
+      const url=new URL(value);
+      if(url.protocol==='http:'||url.protocol==='https:')return url.href;
+    }catch{}
+    previewMessage('地址无效，请输入完整的 http:// 或 https:// 地址。',true);
+    return null;
+  }
+  function navigatePreview(external=false){
+    const url=previewURL(address.value.trim());
+    if(!url)return;
+    stopPicking();
+    previewMessage('');
+    if(external)window.open(url,'_blank','noopener,noreferrer');
+    else frame.src=url;
+  }
+  $('#cliPreviewOpen').onclick=()=>{showDrawer(preview);address.focus()};
+  $('#cliPreviewClose').onclick=()=>showDrawer(null);
+  $('#cliPreviewForm').onsubmit=e=>{e.preventDefault();navigatePreview()};
+  $('#cliReload').onclick=()=>navigatePreview();
+  $('#cliExternal').onclick=()=>navigatePreview(true);
+  function stopPicking(){
+    if(releasePicker){releasePicker();releasePicker=null;previewMessage('')}
+    pick.setAttribute('aria-pressed','false');
+  }
+  frame.addEventListener('load',stopPicking);
+  function describeElement(el){
+    const tag=el.localName,id=el.id,className=el.getAttribute('class')||'';
+    const selector=id?'#'+CSS.escape(id):tag+Array.from(el.classList,c=>'.'+CSS.escape(c)).join('');
+    return {tag,id,className,selector,text:(el.textContent||'').trim().replace(/\s+/g,' ').slice(0,120),outerHTML:el.outerHTML.slice(0,400)};
+  }
+  pick.onclick=()=>{
+    if(releasePicker)return stopPicking();
+    if(!frame.hasAttribute('src'))return previewMessage('请先打开预览地址。');
+    let doc;
+    try{doc=frame.contentDocument}catch{doc=null}
+    if(!doc)return previewMessage('跨域页面受浏览器安全策略限制，无法直接拾取元素；请预览同源地址或手动复制选择器');
+    let hovered,outline,priority;
+    function restore(){
+      if(!hovered)return;
+      hovered.style.setProperty('outline',outline,priority);
+      hovered=null;
+    }
+    function hover(e){
+      restore();
+      if(!e.target.style)return;
+      hovered=e.target;
+      outline=hovered.style.outline;
+      priority=hovered.style.getPropertyPriority('outline');
+      hovered.style.setProperty('outline','2px solid #2563eb','important');
+    }
+    function selectElement(e){
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stopPicking();
+      const slot=state.slots.get(state.selectedSlotId);
+      const input=$('.cli-card.selected [data-cli-input]');
+      if(!slot||!input)return previewMessage('请先选择可输入的 CLI 卡片。');
+      const info=describeElement(e.target),t=ptyInfoFor(slot);
+      const snippet=`针对页面元素 ${info.selector}：\nHTML: ${info.outerHTML}\n文本: ${info.text}\n请修改：`;
+      t.draft=input.value+(input.value?'\n':'')+snippet;
+      input.value=t.draft;
+      input.focus();
+      input.setSelectionRange(input.value.length,input.value.length);
+      previewMessage('已加入 '+slot.slot_id+' 的草稿');
+      statusTimer=setTimeout(()=>previewMessage(''),2400);
+    }
+    doc.addEventListener('mouseover',hover,true);
+    doc.addEventListener('mouseout',restore,true);
+    doc.addEventListener('click',selectElement,true);
+    releasePicker=()=>{
+      restore();
+      doc.removeEventListener('mouseover',hover,true);
+      doc.removeEventListener('mouseout',restore,true);
+      doc.removeEventListener('click',selectElement,true);
+    };
+    pick.setAttribute('aria-pressed','true');
+    previewMessage('点击页面元素加入当前 CLI 草稿，再次点击拾取按钮可取消。');
+  };
+
+  const historyModal=$('#cliHistoryModal'),historyList=$('#cliHistoryList'),replay=$('#cliReplay'),copyReplay=$('#cliReplayCopy');
+  let historyTicket=0;
+  $('#cliHistoryClose').onclick=()=>historyModal.close();
+  historyModal.onclose=()=>historyTicket++;
+  $('#cliHistoryOpen').onclick=async()=>{
+    const ticket=++historyTicket;
+    historyModal.showModal();
+    historyList.textContent='读取中…';
+    $('#cliReplayTitle').textContent='';
+    replay.hidden=copyReplay.hidden=true;
+    try{
+      const {sessions}=await api('/api/pty/sessions?limit=30');
+      if(ticket!==historyTicket)return;
+      historyList.innerHTML=sessions.slice(0,30).map((row,i)=>`
+        <div class="cli-history-row"><strong>${esc(row.slot_id)}</strong><span>${esc(row.backend||'—')}</span>
+        <span>${esc(row.branch||'无分支')}</span><span>${esc(row.status)}</span>
+        <time>${esc(fmtTime(row.updated_at))}</time><button data-replay="${i}">查看回放</button></div>`).join('')||'暂无历史会话';
+      $$('[data-replay]',historyList).forEach(b=>b.onclick=()=>viewReplay(sessions[b.dataset.replay]));
+    }catch(e){if(ticket===historyTicket)historyList.textContent=e.message}
+  };
+  async function viewReplay(row){
+    const ticket=++historyTicket;
+    $('#cliReplayTitle').textContent=row.slot_id+' · '+row.session_id.slice(0,8);
+    replay.hidden=false;
+    replay.textContent='读取中…';
+    copyReplay.hidden=true;
+    copyReplay.textContent='复制';
+    try{
+      const data=await api(terminalUrl(row,'status?session_id='+encodeURIComponent(row.session_id)));
+      if(ticket!==historyTicket)return;
+      const output=stripAnsi(data.buffered_output||data.buffered_raw);
+      replay.textContent=output||'暂无保存的输出';
+      copyReplay.hidden=!output;
+    }catch(e){if(ticket===historyTicket)replay.textContent=e.message}
+  }
+  copyReplay.onclick=async()=>{
+    try{await navigator.clipboard.writeText(replay.textContent);copyReplay.textContent='已复制'}
+    catch{copyReplay.textContent='请手动选择并复制'}
+  };
+  function renderDiffDrawer(data){const d=$('#cliDiffDrawer'), files=data.files||[], viewer=$('[data-diff-viewer]',d);$('[data-diff-slot]',d).textContent=diffContext.slotId;$('[data-diff-branch]',d).textContent=data.branch||'无分支';$('[data-diff-files]',d).innerHTML=files.map((f,i)=>`<button type="button" class="diff-file" data-diff-file-jump="${esc(f.path)}"><span class="diff-status">${esc(f.status)}</span> ${esc(f.path)} <span class="diff-add-count">+${f.additions||0}</span>/<span class="diff-del-count">-${f.deletions||0}</span></button>`).join('')||'<span class="cli-muted">当前目录暂无未提交改动</span>';const rows=diffLines(data.diff);viewer.innerHTML=rows.length&&data.diff?rows.map(x=>`<div class="diff-line diff-${x.kind}" data-diff-path="${esc(x.file)}" data-diff-number="${x.line}"><span class="diff-ln">${x.line||''}</span><span class="diff-text">${esc(x.text)}</span></div>`).join(''):'<div class="cli-muted">当前目录暂无未提交改动</div>';}
+  async function loadCliDiff(){if(!diffContext)return;const d=$('#cliDiffDrawer');$('[data-diff-error]',d).textContent='读取中…';try{const context=diffContext,q='?session_id='+encodeURIComponent(diffContext.sessionId||'');const data=await api('/api/slots/'+encodeURIComponent(diffContext.slotId)+'/pty/diff'+q);if(context!==diffContext)return;diffContext.data=data;renderDiffDrawer(data);$('[data-diff-error]',d).textContent=data.truncated?'Diff 已截断至 65536 字符':'';}catch(e){$('[data-diff-error]',d).textContent=e.message;}}
+  function openCliDiff(id){showDrawer($('#cliDiffDrawer'));const slot=state.slots.get(id),t=ptyInfoFor(slot);diffContext={slotId:id,sessionId:t.info?.session_id||'',branch:t.info?.branch||''};loadCliDiff();}
+  $('#cliDiffDrawer').addEventListener('click',async e=>{const d=$('#cliDiffDrawer');const line=e.target.closest('.diff-line');if(line){$('[data-diff-file]',d).value=line.dataset.diffPath||'';$('[data-diff-line]',d).value=line.dataset.diffNumber||'';}const jump=e.target.closest('[data-diff-file-jump]');if(jump){const target=d.querySelector(`[data-diff-path="${CSS.escape(jump.dataset.diffFileJump)}"]`);target?.scrollIntoView({block:'center'});}if(e.target.matches('[data-diff-refresh]'))loadCliDiff();if(e.target.matches('[data-diff-close]'))showDrawer(null);if(e.target.matches('[data-diff-merge]')||e.target.matches('[data-diff-cleanup]')){if(!diffContext)return;const action=e.target.matches('[data-diff-merge]')?'merge':'cleanup';try{await api('/api/slots/'+encodeURIComponent(diffContext.slotId)+'/pty/worktree/'+action,{method:'POST',body:JSON.stringify({session_id:diffContext.sessionId,branch:diffContext.branch,force:false})});loadCliDiff();}catch(err){$('[data-diff-error]',d).textContent=err.message;}}if(e.target.matches('[data-diff-send]')||e.target.matches('[data-diff-draft]')){const file=$('[data-diff-file]',d).value,line=$('[data-diff-line]',d).value,comment=$('[data-diff-comment]',d).value.trim();if(!file||!line||!comment)return;const text=`请针对 ${file}:${line} 修改：${comment}\r`;const slot=state.slots.get(diffContext.slotId),t=ptyInfoFor(slot,diffContext.sessionId);if(e.target.matches('[data-diff-send]'))await cliPost(diffContext.slotId,'input',{session_id:diffContext.sessionId,data:text},t);else{const card=document.querySelector(`[data-cli-card="${CSS.escape(diffContext.slotId)}"]`),input=card?.querySelector('[data-cli-input]');if(input){input.value+=(input.value?'\n':'')+text;input.dispatchEvent(new Event('input',{bubbles:true}));}}}});
   $('#cliHubGrid').onclick=async e=>{const card=e.target.closest('[data-cli-card]');if(!card)return;const id=card.dataset.cliCard,t=ptyInfoFor(state.slots.get(id));const group=ptyMap.get(id),{cliTab,cliClose}=e.target.dataset;
     if(cliTab){group.active=cliTab;renderCliHub();return}
     if(cliClose){
@@ -835,7 +1169,7 @@
   document.querySelectorAll('[data-global-mode]').forEach(b=>b.onclick=()=>{state.globalMode=b.dataset.globalMode;localStorage.setItem('agentWorkbenchGlobalMode',state.globalMode);renderWorkspace();if(state.globalMode==='cli')hydratePtyStatuses()});
   $('#switchCliShortcut').onclick=()=>{state.globalMode='cli';localStorage.setItem('agentWorkbenchGlobalMode','cli');renderWorkspace();hydratePtyStatuses();};
   document.querySelectorAll('[data-cli-layout]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-cli-layout]').forEach(x=>x.classList.toggle('active',x===b));$('#cliHubGrid').dataset.layout=b.dataset.cliLayout;renderCliHub()});
-  function connect(){if(state.ws)state.ws.close();state.ws=null;poolUpdate({providers:[]});if(!state.token){setConn('未连接');return}const proto=location.protocol==='https:'?'wss':'ws';const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);state.ws=socket;setConn('连接中');socket.onopen=()=>{if(state.ws===socket){setConn('已连接',true);refresh()}};socket.onclose=()=>{if(state.ws===socket)setConn('未连接')};socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};socket.onmessage=e=>{if(state.ws!==socket)return;let m;try{m=JSON.parse(e.data)}catch{return}const type=m.type||m.event;if(type==='pty_output'||type==='pty_state'){terminalEvent(m);return}if(type==='snapshot'){terminal=null;renderSlots(m.slots||[]);if(state.globalMode==='cli')hydratePtyStatuses();poolUpdate(m);(m.pipelines||[]).forEach(renderPipeline);renderApprovals(m.approvals||[])}else if(type==='slot_update'||type==='slot_state'||type==='worker_status'){const incoming=m.slot||m;const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:Array.isArray(incoming.logs)?incoming.logs:(old.logs||[])});renderWorkspace()}else if(type==='log'){const id=m.slot_id;const old=state.slots.get(id)||{slot_id:id,status:'offline',logs:[]};old.logs=old.logs||[];old.logs.push(m);old.logs=old.logs.slice(-300);state.slots.set(id,old);if(!state.selectedSlotId)state.selectedSlotId=id;renderWorkspace()}else if(type==='task_done'){const incoming=m.slot||{};if(incoming.slot_id){const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:old.logs||[]})}renderWorkspace()}else if(type==='pipeline_update'||type==='pipeline_state')renderPipeline(m.pipeline||m);else if(type==='pipeline_message'){const msg=m.message||{};const p=state.pipelines.get(msg.pipeline_id);if(p){p.messages=[...(p.messages||[]),msg];renderPipeline(p)}}else if(type==='master_chat_message'){const msg=m.message||{};if(msg.role&&msg.role!=='user')state.thinkingChats.delete(msg.chat_id);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===msg.chat_id){const exists=(state.selectedMasterChat.messages||[]).some(x=>x.id===msg.id);if(!exists){state.selectedMasterChat.messages=[...(state.selectedMasterChat.messages||[]),msg];renderMasterChat()}}}else if(type==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval()}else if(type==='approval_resolved'){const rid=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==rid&&x.status==='pending'))}else if(type==='providers_updated'||type==='keys'||type==='key_pool')poolUpdate(m)}}
+  function connect(){if(state.ws)state.ws.close();state.ws=null;poolUpdate({providers:[]});if(!state.token){setConn('未连接');return}const proto=location.protocol==='https:'?'wss':'ws';const socket=new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${encodeURIComponent(state.token)}`);state.ws=socket;setConn('连接中');socket.onopen=()=>{if(state.ws===socket){setConn('已连接',true);refresh()}};socket.onclose=()=>{if(state.ws===socket)setConn('未连接')};socket.onerror=()=>{if(state.ws===socket)setConn('连接失败')};socket.onmessage=e=>{if(state.ws!==socket)return;let m;try{m=JSON.parse(e.data)}catch{return}const type=m.type||m.event;if(type==='pty_output'||type==='pty_state'){terminalEvent(m);return}if(type==='snapshot'){terminal=null;renderSlots(m.slots||[]);hydratePtyStatuses();poolUpdate(m);(m.pipelines||[]).forEach(renderPipeline);renderApprovals(m.approvals||[])}else if(type==='slot_update'||type==='slot_state'||type==='worker_status'){const incoming=m.slot||m;const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:Array.isArray(incoming.logs)?incoming.logs:(old.logs||[])});renderWorkspace()}else if(type==='log'){const id=m.slot_id;const old=state.slots.get(id)||{slot_id:id,status:'offline',logs:[]};old.logs=old.logs||[];old.logs.push(m);old.logs=old.logs.slice(-300);state.slots.set(id,old);if(!state.selectedSlotId)state.selectedSlotId=id;renderWorkspace()}else if(type==='task_done'){const incoming=m.slot||{};if(incoming.slot_id){const old=state.slots.get(incoming.slot_id)||{};state.slots.set(incoming.slot_id,{...old,...incoming,logs:old.logs||[]})}renderWorkspace()}else if(type==='pipeline_update'||type==='pipeline_state')renderPipeline(m.pipeline||m);else if(type==='pipeline_message'){const msg=m.message||{};const p=state.pipelines.get(msg.pipeline_id);if(p){p.messages=[...(p.messages||[]),msg];renderPipeline(p)}}else if(type==='master_chat_message'){const msg=m.message||{};if(msg.role&&msg.role!=='user')state.thinkingChats.delete(msg.chat_id);if(state.selectedMasterChat&&state.selectedMasterChat.chat_id===msg.chat_id){const exists=(state.selectedMasterChat.messages||[]).some(x=>x.id===msg.id);if(!exists){state.selectedMasterChat.messages=[...(state.selectedMasterChat.messages||[]),msg];renderMasterChat()}}}else if(type==='approval_required'){renderApprovals([...(state.approvals||[]).filter(x=>x.subtask_id!==(m.approval||{}).subtask_id),m.approval].filter(Boolean));notifyApproval()}else if(type==='approval_resolved'){const rid=m.approval?.subtask_id;renderApprovals((state.approvals||[]).filter(x=>x.subtask_id!==rid&&x.status==='pending'))}else if(type==='providers_updated'||type==='keys'||type==='key_pool')poolUpdate(m)}}
   async function refresh(){if(!state.token){setConn('未连接');return}try{const d=await api('/api/state');renderSlots(d.slots||[]);if(state.globalMode==='cli')hydratePtyStatuses();poolUpdate(d);(d.pipelines||[]).forEach(renderPipeline);if(state.viewMode==='chat')loadMasterChats()}catch(e){setConn('接口错误')}}
   $('#connectionForm').onsubmit=e=>{e.preventDefault();state.token=$('#tokenInput').value.trim();if(state.token)localStorage.setItem('agentWorkbenchToken',state.token);else localStorage.removeItem('agentWorkbenchToken');connect()};
   $('#openBrainApp').onclick=async()=>{const app=$('#masterChatBrain').value||'antigravity';try{await api('/api/local/open-app',{method:'POST',body:JSON.stringify({app})})}catch(e){alert('打开软件失败：'+e.message)}};
