@@ -26,6 +26,33 @@ def rows(slot):
     return {item["id"]: item for item in main.effective_backends(slot)}
 
 
+def test_slot_affinity_does_not_steal_codex(monkeypatch):
+    gemini = {"slot_id": "mac-gemini", "default_backend": "api",
+              "agent_backends": [{"id": "cli:codex", "installed": True, "auth_ok": True}]}
+    assert main.state.public_slot(gemini)["recommended_backend"] == "api"
+    assert main.state.public_slot(gemini)["agent_backend"] == "api"
+
+    agy = {"slot_id": "mac-antigravity", "default_backend": "api",
+           "agent_backends": [{"id": "cli:codex", "installed": True, "auth_ok": True},
+                               {"id": "cli:agy", "installed": True, "auth_ok": True}]}
+    assert main.state.public_slot(agy)["recommended_backend"] == "cli:agy"
+    assert main.state.public_slot(agy)["agent_backend"] == "cli:agy"
+
+
+def test_codex_and_generic_affinity(monkeypatch):
+    monkeypatch.setattr(main, "_mcp_servers_config", lambda: {
+        "codex-mac": {"url": "http://127.0.0.1:24782/mcp"},
+    })
+    codex = {"slot_id": "mac-codex", "default_backend": "api",
+             "agent_backends": [{"id": "cli:codex", "installed": True, "auth_ok": True}]}
+    assert main.state.public_slot(codex)["recommended_backend"] == "mcp:codex-mac"
+    generic = {"slot_id": "win-coder-1", "agent_backends": [
+        {"id": "cli:remote", "installed": True, "auth_ok": True},
+        {"id": "cli:codex", "installed": True, "auth_ok": True},
+    ]}
+    assert main.state.public_slot(generic)["recommended_backend"] == "cli:codex"
+
+
 @pytest.mark.parametrize("source", ["auth.json", "config.toml", "env", None])
 def test_read_only_probe(monkeypatch, tmp_path, source):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

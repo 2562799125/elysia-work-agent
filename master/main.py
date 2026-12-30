@@ -354,6 +354,14 @@ def effective_backends(slot: dict[str, Any], providers=None) -> list[dict[str, A
                key=lambda r: 1 if r["id"] == "cli:codex" else priority[r["kind"]], default=None)
     for row in rows.values():
         row["recommended"] = row is best
+    affinity = _recommended_backend(list(rows.values()), slot.get("slot_id"))
+    sid = str(slot.get("slot_id") or "").lower()
+    if sid and ("gemini" in sid or "antigravity" in sid):
+        for row in rows.values():
+            row["recommended"] = row["id"] == affinity if affinity else row["id"] == "api" and row["available"]
+    elif affinity:
+        for row in rows.values():
+            row["recommended"] = row["id"] == affinity
     return list(rows.values())
 
 
@@ -373,7 +381,18 @@ def _set_backend(slot, backend):
     slot["agent_cli"] = backend[4:] if backend.startswith("cli:") else ""
 
 
-def _recommended_backend(rows):
+def _recommended_backend(rows, slot_id=None):
+    sid = str(slot_id or "").lower()
+    available = {row["id"] for row in rows if row.get("available")}
+    if "gemini" in sid:
+        return "cli:gemini" if "cli:gemini" in available else None
+    if "antigravity" in sid:
+        return "cli:agy" if "cli:agy" in available else None
+    if "codex" in sid:
+        mcp = next((row["id"] for row in rows
+                    if row.get("available") and row.get("kind") == "mcp"
+                    and (row["id"] in {"mcp:codex-mac", "mcp:codex-pc"} or row.get("recommended"))), None)
+        return mcp or ("cli:codex" if "cli:codex" in available else None)
     return next((row["id"] for row in rows if row["recommended"]), None)
 
 
@@ -386,7 +405,7 @@ def _dispatch_backend(slot, payload, kinds):
         # declared selection before allowing dispatch through that slot.
         if selected and "default_backend" not in slot and not slot.get("manual_backend"):
             _require_backend(rows, selected, kinds)
-        backend = selected if slot.get("manual_backend") else _recommended_backend(rows) or slot.get("default_backend", selected)
+        backend = selected if slot.get("manual_backend") else _recommended_backend(rows, slot.get("slot_id")) or slot.get("default_backend", selected)
     if backend:
         _require_backend(rows, backend, kinds)
     return backend
@@ -442,7 +461,10 @@ class HubState:
         rows = effective_backends(slot, self.pool.status())
         public["effective_backends"] = rows
         public["pty_backends"] = sorted(PTY_BACKENDS)
-        public["recommended_backend"] = _recommended_backend(rows)
+        recommended = _recommended_backend(rows, slot.get("slot_id"))
+        public["recommended_backend"] = recommended or slot.get("default_backend")
+        if not public["recommended_backend"] and any(row["id"] == "api" and row.get("available") for row in rows):
+            public["recommended_backend"] = "api"
         # Read-only PTY summary lets the dashboard render live tags immediately.
         info = dict(self.pty_states.get(slot.get("slot_id"), {"status": "stopped", "session_id": None}))
         public["pty_status"] = {"status": info.get("status", "stopped"), "session_id": info.get("session_id"), "transport": info.get("transport"), "backend": info.get("backend"), "error": info.get("error"), "cwd": info.get("cwd", ""), "branch": info.get("branch", "")}
@@ -687,7 +709,7 @@ class HubState:
                 })
                 if not slot.get("manual_backend"):
                     rows = effective_backends(slot, self.pool.status())
-                    _set_backend(slot, _recommended_backend(rows) or default_backend)
+                    _set_backend(slot, _recommended_backend(rows, slot.get("slot_id")) or default_backend)
                 self.slots[slot_id] = slot
             await ws.send_json({"type": "registered", "slot_id": slot_id, "server_time": iso_now()})
             await self.slot_update(slot)
@@ -2136,7 +2158,7 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if backend:
         _require_backend(rows, backend, {"api", "cli", "external", "mcp"})
     slot["manual_backend"] = bool(backend)
-    _set_backend(slot, backend or _recommended_backend(rows) or slot.get("default_backend", ""))
+    _set_backend(slot, backend or _recommended_backend(rows, slot.get("slot_id")) or slot.get("default_backend", ""))
     await state.slot_update(slot)
     return {"slot": state.public_slot(slot), "backend": backend}
 
