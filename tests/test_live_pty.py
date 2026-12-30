@@ -195,6 +195,13 @@ def test_global_cli_hub_contract():
     assert 'id="duoSourceSelect"' in html
     assert 'id="duoTargetSelect"' in html
     assert 'id="duoComposeForm"' in html
+    assert 'agentWorkbenchDuoTargets' in html
+    assert 'id="duoTargetsList"' in html
+    assert 'id="duoTargetCount"' in html
+    assert 'id="duoAddAllTargets"' in html
+    assert 'data-duo-remove=' in html
+    assert 'Promise.allSettled(state.duo.targetIds' in html
+    assert 'id="duoRefreshTarget"' in html
     assert "selectDuoTarget(id)" in html and "else if(state.viewMode==='duo'&&duoOnline(slot))" in html
     assert "value>1e12?value:value*1000" in html
     assert "status==='idle'||pty.status==='running')?'online'" in html
