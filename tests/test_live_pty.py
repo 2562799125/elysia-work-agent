@@ -1,3 +1,4 @@
+import shutil
 import asyncio
 import os
 import sqlite3
@@ -607,3 +608,47 @@ def test_cli_preview_and_history_contract():
         "stripAnsi(data.buffered_output||data.buffered_raw)", "查看回放",
     ):
         assert needle in html
+
+
+def test_starry_white_batch_a_contract():
+    html = Path('master/static/index.html').read_text()
+    assert '<div class="agent-row' in html and 'function slotPrimaryApp' in html and 'function jumpToCliSlot' in html
+    assert '待确认' in html and '外部 MCP 接管' in html and 'offlineAgentsGroup' in html
+    assert '<button type="button" class="agent-row' not in html
+
+
+def test_starry_white_batch_b_contract():
+    html = Path('master/static/index.html').read_text()
+    for needle in ('id="commandPalette"','id="commandPaletteBtn"','id="commandPaletteInput"','id="commandPaletteList"','id="globalToast"','duo-target-actions','看画面','进终端','data-duo-remote','data-duo-cli','body.remote-mode .app-shell','body.cli-mode .app-shell'):
+        assert needle in html
+    assert "alert('暂无可用 CLI')" not in html
+    script = html.split('<script>',1)[1].split('</script>',1)[0]
+    assert 'function filterCommandItems' in script and 'function buildCommandItems' in script
+    if shutil.which('node'):
+        subprocess.run(['node','--check','/dev/stdin'],input=script,text=True,check=True)
+
+def test_command_palette_and_agent_runtime_contract():
+    html = Path('master/static/index.html').read_text()
+    assert html.index('id="commandPalette"') < html.index('function initCommandPalette')
+    assert html.index('id="globalToast"') < html.index('function initCommandPalette')
+    assert 'fiftyvh' not in html and 'class="command-palette-list"' in html
+    assert 'devicesModal' not in html
+    script = html.split('<script>',1)[1].split('</script>',1)[0]
+    for needle in ('#cliHistoryOpen','#cliPreviewOpen','#deviceManage','#mcpManage','#providerManage'):
+        assert needle in script
+    render = script[script.index('function renderAgentList'):script.index('function renderPipelines', script.index('function renderAgentList'))]
+    assert 's.latest' not in render and 'selectedPlannerSlot' in render
+    if not shutil.which('node'):
+        pytest.skip('node unavailable')
+    smoke = r'''
+const fs=require('fs'),vm=require('vm'); const s=process.argv[1];
+function pick(n){const i=s.indexOf('function '+n);let j=s.indexOf('\n  function ',i+10);if(j<0)j=s.length;return s.slice(i,j)}
+const ctx={esc:x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), state:{slots:new Map(),pipelines:new Map(),selectedSlotId:'',selectedPlannerSlot:'p',duo:{targetIds:['<x>']}}, ptyMap:new Map(), localStorage:{getItem:()=>null}, backendLabel:x=>x||'', duoStatus:()=>['ok','在线',''], duoSlotLog:()=>[], fmtTime:x=>x, selectSlot:()=>{}, openSlotDetail:()=>{}, jumpToCliSlot:()=>{}, api:()=>{}, document:{querySelectorAll:()=>[]}};
+ctx.slotPrimaryApp=slot=>slot.slot_id.includes('gemini')?'gemini':slot.slot_id.includes('codex')?'codex':'antigravity';
+ctx.filterCommandItems=eval('('+pick('filterCommandItems').replace('function filterCommandItems','function')+')');
+vm.createContext(ctx); vm.runInContext(pick('renderDuoTargets'),ctx); vm.runInContext(pick('renderAgentList'),ctx);
+if(ctx.slotPrimaryApp({slot_id:'mac-gemini'})!=='gemini'||ctx.slotPrimaryApp({slot_id:'mac-codex'})!=='codex'||ctx.slotPrimaryApp({slot_id:'mac-antigravity'})!=='antigravity') throw Error('apps');
+let a=[{label:'项目 文件夹',group:'项目文件夹',keywords:'Project 文件夹'}]; if(ctx.filterCommandItems(a,'PROJECT 文件夹').length!==1||ctx.filterCommandItems(a,'').length!==1) throw Error('filter');
+let box={innerHTML:''},count={};ctx.$=q=>q==='#duoTargetsList'?box:q==='#duoTargetCount'?count:null;ctx.state.slots.set('<x>',{slot_id:'<x>',status:'idle'});ctx.renderDuoTargets();if(!box.innerHTML.includes('data-duo-remote')||!box.innerHTML.includes('data-duo-cli')||!box.innerHTML.includes('&lt;x&gt;'))throw Error('duo');
+'''
+    subprocess.run(['node','-e',smoke,script],check=True)
