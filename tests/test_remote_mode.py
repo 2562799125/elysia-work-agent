@@ -17,3 +17,4 @@ def test_index_contract():
         assert x in text
     remote=text.split('id="remoteView"',1)[1].split('</div>',1)[0]
     assert not re.search(r'(password|token)', remote, re.I)
+    assert "body.remote-mode .app-shell{grid-template-columns:minmax(0,1fr)}" in text
