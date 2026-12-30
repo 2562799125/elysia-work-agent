@@ -431,6 +431,7 @@ class HubState:
         self.pty_buffers = {}
         self.pty_raw_buffers = {}
         self.pty_seq = {}
+        self.pending_rpcs: dict[str, asyncio.Future] = {}
         self.dashboard_clients: set[WebSocket] = set()
         self.command_approvals: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
@@ -702,6 +703,12 @@ class HubState:
         if kind in ("pty_output", "pty_state"):
             await self._terminal_event(registered, msg)
             return registered
+        if kind == "rpc_reply":
+            request_id = str(msg.get("request_id") or "")
+            future = self.pending_rpcs.pop(request_id, None)
+            if future is not None and not future.done():
+                future.set_result(msg)
+            return registered
         if kind == "heartbeat":
             self.db.touch_device(slot["device_id"])
             await ws.send_json({"type": "heartbeat_ack", "server_time": iso_now()})
@@ -816,6 +823,11 @@ class HubState:
         await self.broadcast(event)
 
     async def _terminal_offline(self, slot_id):
+        for request_id, future in list(self.pending_rpcs.items()):
+            if getattr(future, "slot_id", None) == slot_id:
+                self.pending_rpcs.pop(request_id, None)
+                if not future.done():
+                    future.cancel()
         for info in list(self.pty_sessions.get(slot_id, {}).values()):
             if info["status"] in PTY_ACTIVE:
                 await self._terminal_event(slot_id, dict(info, type="pty_state",
@@ -827,6 +839,11 @@ class HubState:
         slot = self.slots.get(registered)
         if not slot or slot.get("ws") is not ws:
             return
+        for request_id, future in list(self.pending_rpcs.items()):
+            if getattr(future, "slot_id", None) == registered:
+                self.pending_rpcs.pop(request_id, None)
+                if not future.done():
+                    future.cancel()
         task_id = slot.get("current_task_id")
         if task_id:
             try:
@@ -1788,6 +1805,52 @@ def _terminal_slot(slot_id):
     return slot
 
 
+async def _slot_rpc(slot, payload: dict[str, Any], timeout: float = 12.0) -> dict[str, Any]:
+    if not slot.get("ws") or slot.get("status") == "offline":
+        raise HTTPException(409, "Worker 离线")
+    if "git_diff" not in slot.get("capabilities", []):
+        raise HTTPException(409, "该节点暂不支持实时 Diff，请先同步 worker")
+    request_id = uuid.uuid4().hex
+    future = asyncio.get_running_loop().create_future()
+    future.slot_id = slot.get("slot_id")
+    state.pending_rpcs[request_id] = future
+    event = dict(payload, request_id=request_id)
+    try:
+        await slot["ws"].send_text(json.dumps(event, ensure_ascii=False))
+        reply = await asyncio.wait_for(future, timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        state.pending_rpcs.pop(request_id, None)
+        raise HTTPException(504, "Worker RPC 超时") from exc
+    except asyncio.CancelledError as exc:
+        state.pending_rpcs.pop(request_id, None)
+        raise HTTPException(409, "Worker 连接已断开") from exc
+    except Exception as exc:
+        state.pending_rpcs.pop(request_id, None)
+        raise HTTPException(409, "Worker RPC 发送失败") from exc
+    if not reply.get("ok"):
+        if reply.get("status") == 409:
+            detail = {"error": reply.get("error", "操作冲突")}
+            if isinstance(reply.get("conflict_files"), list):
+                detail["conflict_files"] = reply["conflict_files"]
+            raise HTTPException(409, detail=detail)
+        raise HTTPException(400, detail=reply.get("error", "Worker RPC 失败"))
+    return reply
+
+
+def _pty_context(slot_id: str, session_id: str | None):
+    slot = _terminal_slot(slot_id)
+    info = state.pty_sessions.get(slot_id, {}).get(session_id or "")
+    if info is None and session_id:
+        row = state.db.get_pty_session(session_id)
+        if row and row.get("slot_id") == slot_id:
+            info = row
+    if info is None:
+        info = state.pty_states.get(slot_id, {})
+    cwd = str((info or {}).get("cwd") or slot.get("workspace") or "")
+    branch = str((info or {}).get("branch") or "")
+    return slot, cwd, branch
+
+
 def _terminal_size(payload):
     size = {k: payload.get(k) for k in ("cols", "rows")}
     if any(type(n) is not int or not 1 <= n <= 1000 for n in size.values()):
@@ -1838,6 +1901,32 @@ async def pty_status(slot_id: str, session_id: Optional[str] = None):
         raise HTTPException(404, "unknown session or slot")
     return {"pty_state": {"status": "stopped", "session_id": None},
             "buffered_output": "", "buffered_raw": "", "seq": 0}
+
+
+@app.get("/api/slots/{slot_id}/pty/diff", dependencies=[Depends(require_token)])
+async def pty_diff(slot_id: str, session_id: Optional[str] = None):
+    slot, cwd, _branch = _pty_context(slot_id, session_id)
+    return await _slot_rpc(slot, {"type": "git_diff_req", "cwd": cwd})
+
+
+@app.post("/api/slots/{slot_id}/pty/worktree/merge", dependencies=[Depends(require_token)])
+async def pty_worktree_merge(slot_id: str, payload: dict[str, Any]):
+    slot, cwd, session_branch = _pty_context(slot_id, payload.get("session_id"))
+    branch = str(payload.get("branch") or session_branch or "")
+    try:
+        return await _slot_rpc(slot, {"type": "worktree_merge_req", "cwd": cwd, "branch": branch})
+    except HTTPException as exc:
+        if exc.status_code == 409 and isinstance(exc.detail, dict):
+            return JSONResponse(status_code=409, content=exc.detail)
+        raise
+
+
+@app.post("/api/slots/{slot_id}/pty/worktree/cleanup", dependencies=[Depends(require_token)])
+async def pty_worktree_cleanup(slot_id: str, payload: dict[str, Any]):
+    slot, cwd, session_branch = _pty_context(slot_id, payload.get("session_id"))
+    branch = str(payload.get("branch") or session_branch or "")
+    return await _slot_rpc(slot, {"type": "worktree_cleanup_req", "cwd": cwd,
+                                  "branch": branch, "force": bool(payload.get("force", False))})
 
 
 @app.post("/api/slots/{slot_id}/pty/start", dependencies=[Depends(require_token)])

@@ -102,7 +102,7 @@ class WorkerClient:
             "type": "register",
             "device_id": self.device_id,
             "worker_version": "1.1.0",
-            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker"]
+            "capabilities": ["command", "agent", "kill_task", "sync_worker", "restart_worker", "git_diff"]
                             + (["pty"] if self.pty else []),
             "pty_shell": bool(self.pty and os.getenv("AGENT_PTY_ALLOW_SHELL") == "1"),
             "plugin_versions": {item["id"]: item.get("version", "") for item in plugins},
@@ -351,6 +351,137 @@ class WorkerClient:
         cwd.relative_to(target)
         return cwd, branch
 
+    def _rpc_cwd(self, raw: Any) -> Path:
+        """Resolve an RPC cwd and keep it strictly inside this worker root."""
+        value = str(raw or "").strip()
+        candidate = (Path(value).expanduser() if os.path.isabs(value) else self.workspace / value).resolve()
+        try:
+            candidate.relative_to(self.workspace.resolve())
+        except ValueError as exc:
+            raise WorkspaceSecurityError("cwd escapes WORKSPACE_ROOT") from exc
+        if not candidate.is_dir():
+            raise WorkspaceSecurityError("cwd is not a directory")
+        return candidate
+
+    @staticmethod
+    def _git_argv(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                              timeout=10, shell=False)
+
+    def _git_diff_rpc(self, cwd: Path) -> dict[str, Any]:
+        probe = self._git_argv(cwd, "rev-parse", "--show-toplevel")
+        if probe.returncode:
+            return {"is_git": False, "branch": "", "cwd": str(cwd), "files": [], "diff": "", "truncated": False}
+        branch = self._git_argv(cwd, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        status = self._git_argv(cwd, "status", "--porcelain").stdout
+        numstat = self._git_argv(cwd, "diff", "--numstat", "HEAD")
+        diff_result = self._git_argv(cwd, "diff", "HEAD")
+        if numstat.returncode:
+            numstat = self._git_argv(cwd, "diff", "--numstat")
+        if diff_result.returncode:
+            diff_result = self._git_argv(cwd, "diff")
+        stat_rows: dict[str, tuple[int, int]] = {}
+        for line in numstat.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                try:
+                    additions = int(parts[0]) if parts[0].isdigit() else 0
+                    deletions = int(parts[1]) if parts[1].isdigit() else 0
+                except ValueError:
+                    additions = deletions = 0
+                stat_rows[parts[-1]] = (additions, deletions)
+        files = []
+        for line in status.splitlines():
+            if len(line) < 3:
+                continue
+            code, path = line[:2], line[3:]
+            if " -> " in path:
+                path = path.split(" -> ", 1)[-1]
+            additions, deletions = stat_rows.get(path, (0, 0))
+            status_code = code.strip() or "?"
+            if status_code == "??":
+                status_code = "?"
+            elif status_code not in {"M", "A", "D", "R", "C", "U"}:
+                status_code = status_code[-1:] or "?"
+            files.append({"path": path, "status": status_code,
+                          "additions": additions, "deletions": deletions})
+        # Include changed paths which are not represented in porcelain output.
+        known = {item["path"] for item in files}
+        for path, (additions, deletions) in stat_rows.items():
+            if path not in known:
+                files.append({"path": path, "status": "M", "additions": additions, "deletions": deletions})
+        raw_diff = diff_result.stdout or ""
+        truncated = len(raw_diff) > 65536
+        return {"is_git": True, "branch": branch, "cwd": str(cwd), "files": files,
+                "diff": raw_diff[:65536], "truncated": truncated}
+
+    def _worktree_root_and_repo(self, cwd: Path) -> tuple[Path, Path]:
+        top = self._git_argv(cwd, "rev-parse", "--show-toplevel")
+        common = self._git_argv(cwd, "rev-parse", "--git-common-dir")
+        if top.returncode or common.returncode:
+            raise ValueError("当前目录不是 Git 仓库")
+        worktree = Path(top.stdout.strip()).resolve()
+        common_path = Path(common.stdout.strip())
+        if not common_path.is_absolute():
+            common_path = (cwd / common_path).resolve()
+        common_path = common_path.resolve()
+        repo = common_path.parent if common_path.name == ".git" else worktree
+        repo = repo.resolve()
+        repo.relative_to(self.workspace.resolve())
+        return worktree, repo
+
+    def _worktree_merge_rpc(self, cwd: Path, branch: str) -> dict[str, Any]:
+        worktree, repo = self._worktree_root_and_repo(cwd)
+        branch = str(branch or "").strip()
+        if not branch or branch in {"main", "master"}:
+            raise ValueError("只允许合并非 main/master 分支")
+        current = self._git_argv(worktree, "branch", "--show-current").stdout.strip()
+        if current and current != branch:
+            raise ValueError("branch 与当前 worktree 不匹配")
+        clean = self._git_argv(repo, "status", "--porcelain")
+        if clean.returncode:
+            raise ValueError(clean.stderr.strip() or "无法检查主仓库状态")
+        if clean.stdout.strip():
+            raise ValueError("主仓库存在未提交改动")
+        result = self._git_argv(repo, "merge", "--no-commit", "--no-ff", branch)
+        if result.returncode:
+            conflicts = self._git_argv(repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+            self._git_argv(repo, "merge", "--abort")
+            return {"ok": False, "status": 409, "error": "合并冲突", "conflict_files": conflicts,
+                    "branch": branch, "cwd": str(cwd)}
+        return {"ok": True, "status": 200, "branch": branch, "cwd": str(cwd), "merged": True}
+
+    def _worktree_cleanup_rpc(self, cwd: Path, branch: str, force: bool = False) -> dict[str, Any]:
+        worktree, repo = self._worktree_root_and_repo(cwd)
+        if worktree == repo:
+            raise ValueError("不能清理主工作树")
+        branch = str(branch or "").strip()
+        if branch:
+            current = self._git_argv(worktree, "branch", "--show-current").stdout.strip()
+            if current and current != branch:
+                raise ValueError("branch 与当前 worktree 不匹配")
+        isolation_id = worktree.name
+        result = self.agent_runner.remove_worktree(str(repo), isolation_id, force=bool(force))
+        return {"ok": True, "status": 200, "cwd": str(cwd), **result}
+
+    async def _handle_rpc(self, message: dict[str, Any]) -> None:
+        rid = str(message.get("request_id") or "")
+        reply: dict[str, Any] = {"type": "rpc_reply", "request_id": rid, "ok": False}
+        try:
+            cwd = self._rpc_cwd(message.get("cwd"))
+            kind = message.get("type")
+            if kind == "git_diff_req":
+                reply.update(ok=True, **await asyncio.to_thread(self._git_diff_rpc, cwd))
+            elif kind == "worktree_merge_req":
+                reply.update(await asyncio.to_thread(self._worktree_merge_rpc, cwd, message.get("branch", "")))
+            elif kind == "worktree_cleanup_req":
+                reply.update(await asyncio.to_thread(self._worktree_cleanup_rpc, cwd, message.get("branch", ""), bool(message.get("force", False))))
+            else:
+                reply["error"] = "unknown RPC"
+        except Exception as exc:
+            reply["error"] = str(exc)[:500]
+        await self.send(reply)
+
     async def _handle_pty(self, message):
         kind = message["type"]
         sid = message.get("session_id") or self.pty.default
@@ -382,6 +513,9 @@ class WorkerClient:
 
     async def handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
+        if kind in ("git_diff_req", "worktree_merge_req", "worktree_cleanup_req"):
+            await self._handle_rpc(message)
+            return
         if self.pty and kind in ("pty_start", "pty_input", "pty_resize", "pty_stop"):
             await self._handle_pty(message)
         elif kind == "run_task":

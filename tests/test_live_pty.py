@@ -238,6 +238,99 @@ def test_cli_hub_xterm_contract():
         assert needle in html
 
 
+def test_worker_git_diff_rpc_and_workspace_boundary(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-qm", "init"], cwd=tmp_path, check=True)
+    tracked = tmp_path / "tracked.txt"
+    tracked.write_text("before\n", encoding="utf-8")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "tracked"], cwd=tmp_path, check=True)
+    tracked.write_text("after\n", encoding="utf-8")
+
+    async def run():
+        worker = WorkerClient(workspace=tmp_path)
+        events = []
+        async def send(event):
+            events.append(event)
+        worker.send = send
+        await worker.handle({"type": "git_diff_req", "request_id": "diff-1", "cwd": str(tmp_path)})
+        assert events[-1]["ok"] and events[-1]["is_git"]
+        assert events[-1]["branch"]
+        assert events[-1]["files"][0]["path"] == "tracked.txt"
+        assert "after" in events[-1]["diff"]
+        await worker.handle({"type": "git_diff_req", "request_id": "diff-2", "cwd": ".."})
+        assert not events[-1]["ok"] and "escapes" in events[-1]["error"]
+    asyncio.run(run())
+
+
+def test_master_diff_capability_rejection(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "diff.db"))
+    monkeypatch.setattr(main, "HUB_TOKEN", "admin")
+    monkeypatch.setattr(main, "state", main.HubState())
+    main.state.slots["no-diff"] = {"slot_id": "no-diff", "status": "idle", "ws": object(),
+                                    "capabilities": ["pty"], "workspace": str(tmp_path)}
+    with TestClient(main.app) as client:
+        client.headers.update({"Authorization": "Bearer admin"})
+        response = client.get("/api/slots/no-diff/pty/diff?session_id=sid")
+        assert response.status_code == 409
+        assert "实时 Diff" in response.text
+
+
+def test_worker_worktree_merge_clean_and_conflict_abort(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-qm", "init"], cwd=repo, check=True)
+    (repo / "shared.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "shared.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "base"], cwd=repo, check=True)
+    worktree = tmp_path / ".agent_worktrees" / "pty-merge"
+    worktree.parent.mkdir()
+    subprocess.run(["git", "worktree", "add", "-b", "agent/pty-merge", str(worktree)], cwd=repo, check=True,
+                   stdout=subprocess.DEVNULL)
+    (worktree / "new.txt").write_text("new\n", encoding="utf-8")
+    subprocess.run(["git", "add", "new.txt"], cwd=worktree, check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "feature"], cwd=worktree, check=True)
+
+    async def run():
+        worker = WorkerClient(workspace=tmp_path)
+        events = []
+        async def send(event):
+            events.append(event)
+        worker.send = send
+        await worker.handle({"type": "worktree_merge_req", "request_id": "merge-1",
+                             "cwd": str(worktree), "branch": "agent/pty-merge"})
+        assert events[-1]["ok"]
+        # The merge is --no-commit, so abort it before creating a conflict case.
+        subprocess.run(["git", "merge", "--abort"], cwd=repo, check=True)
+        (repo / "shared.txt").write_text("main\n", encoding="utf-8")
+        subprocess.run(["git", "add", "shared.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "main-change"], cwd=repo, check=True)
+        (worktree / "shared.txt").write_text("feature\n", encoding="utf-8")
+        subprocess.run(["git", "add", "shared.txt"], cwd=worktree, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "feature-change"], cwd=worktree, check=True)
+        await worker.handle({"type": "worktree_merge_req", "request_id": "merge-2",
+                             "cwd": str(worktree), "branch": "agent/pty-merge"})
+        assert not events[-1]["ok"] and events[-1]["status"] == 409
+        assert events[-1]["conflict_files"] == ["shared.txt"]
+        assert not subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    asyncio.run(run())
+
+
+def test_cli_diff_drawer_contract():
+    html = (Path(__file__).resolve().parents[1] / "master" / "static" / "index.html").read_text()
+    for needle in ("id=\"cliDiffDrawer\"", "data-cli-diff", "data-diff-merge", "data-diff-cleanup",
+                   "发回此 CLI 返工", "加入待发草稿", "diff-hunk", "diff-add", "diff-del"):
+        assert needle in html
+
+
 def test_worker_concurrent_worktrees_and_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_MAX_PTY_PER_SLOT", "2")
     argv = [sys.executable, "-u", "-c", "input()"]
