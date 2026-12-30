@@ -195,6 +195,9 @@ def test_global_cli_hub_contract():
     assert 'id="duoSourceSelect"' in html
     assert 'id="duoTargetSelect"' in html
     assert 'id="duoComposeForm"' in html
+    assert "selectDuoTarget(id)" in html and "else if(state.viewMode==='duo'&&duoOnline(slot))" in html
+    assert "value>1e12?value:value*1000" in html
+    assert "status==='idle'||pty.status==='running')?'online'" in html
     assert 'id="theaterViewBtn"' not in html
     assert 'id="theaterView"' not in html
     assert '协作剧场' not in html
