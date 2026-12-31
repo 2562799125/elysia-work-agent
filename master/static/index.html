@@ -1644,7 +1644,7 @@
   $('#mcpServerSelect').onchange=e=>loadMcpTools(e.target.value);$('#mcpRefresh').onclick=()=>loadMcpTools($('#mcpServerSelect').value);$('#closeMcp').onclick=()=>mcpModal.close();
   $('#mcpCall').onclick=async()=>{const name=$('#mcpServerSelect').value,tool=$('#mcpToolSelect').value;let argumentsValue;try{argumentsValue=JSON.parse($('#mcpArguments').value||'{}')}catch(e){$('#mcpStatus').textContent='参数必须是有效 JSON';return}if(!tool||!argumentsValue||Array.isArray(argumentsValue)||typeof argumentsValue!=='object'){ $('#mcpStatus').textContent='请选择工具并填写 JSON 对象参数';return}$('#mcpCall').disabled=true;try{const d=await api('/api/mcp/servers/'+encodeURIComponent(name)+'/call',{method:'POST',body:JSON.stringify({tool,arguments:argumentsValue})});$('#mcpResult').textContent=JSON.stringify(d,null,2);$('#mcpStatus').textContent='调用完成';}catch(e){$('#mcpStatus').textContent='调用失败 · '+e.message;$('#mcpResult').textContent=''}finally{$('#mcpCall').disabled=false}};
   $('#mcpManage').onclick=async()=>{if(!state.token){$('#tokenInput').focus();setConn('请先连接');return}mcpModal.showModal();try{await loadMcpServers()}catch(e){$('#mcpStatus').textContent='加载失败 · '+e.message}};
-  setInterval(()=>{if(state.token)reloadPool()},5000);if(state.token)connect();else{renderWorkspace();renderApprovals([]);if(state.globalMode==='cli')refreshCliHub()}
+  setInterval(()=>{if(state.token)reloadPool()},5000);if(state.token)connect();else{renderWorkspace();renderApprovals([]);if(state.globalMode==='cli')refreshCliHub();if(window.electronAPI&&typeof window.electronAPI.getHubToken==='function'){(async()=>{const t=await window.electronAPI.getHubToken();if(t){state.token=t;localStorage.setItem('agentWorkbenchToken',t);connect()}})()}}
 })();
 </script>
 </body>
