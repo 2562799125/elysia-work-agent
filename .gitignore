@@ -28,3 +28,7 @@ master/data/
 desktop/node_modules/
 desktop/dist/
 desktop/out/
+
+# Local bundles and logs
+windows_worker_bundle.zip
+master/local.log

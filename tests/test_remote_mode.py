@@ -3,7 +3,7 @@ from pathlib import Path
 from master.main import _tailscale_target_ok, HubState
 
 def test_tailscale_target_ok():
-    assert all(_tailscale_target_ok(x) for x in ('100.109.181.77','192.168.1.5','123456789'))
+    assert all(_tailscale_target_ok(x) for x in ('100.64.10.20','192.168.1.5','123456789'))
     assert not any(_tailscale_target_ok(x) for x in ('evil.com','1.2.3.4;id','javascript:alert(1)','8.8.8.8'))
 
 def test_public_slot_tailscale_only():
