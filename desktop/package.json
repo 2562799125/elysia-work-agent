@@ -1,9 +1,0 @@
-{
-  "name": "elysia-work-agent-desktop",
-  "productName": "elysia work agent",
-  "version": "1.0.0",
-  "private": true,
-  "main": "main.js",
-  "scripts": {"start": "electron .", "check": "node --check main.js && node --check preload.js"},
-  "devDependencies": {"electron": "^45.8.3"}
-}
