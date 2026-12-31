@@ -65,10 +65,11 @@ def main() -> int:
 
     slots = [
         ("mac-codex", "coder", "cli:codex"),
-        ("mac-gemini", "planner", "api"),
-        ("mac-antigravity", "reviewer", "api"),
+        ("mac-antigravity", "planner", "cli:agy"),
+        ("mac-gemini", "reviewer", "api"),
     ]
-    for slot_id, role, backend in slots:
+    for slot_id in ("mac-codex", "mac-gemini", "mac-antigravity"):
+        role, backend = next((r, b) for sid, r, b in slots if sid == slot_id)
         slot_env = env.copy()
         slot_env.pop("CODEX_MAC_TOKEN", None)
         slot_env["AGENT_BACKEND"] = backend

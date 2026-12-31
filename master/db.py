@@ -75,6 +75,12 @@ class Database:
                     token_hash TEXT UNIQUE, capabilities_json TEXT, plugin_versions_json TEXT,
                     last_seen REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS node_bindings (
+                    slot_id TEXT PRIMARY KEY, role TEXT NOT NULL, backend TEXT NOT NULL DEFAULT '',
+                    device_id TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '',
+                    workspace TEXT NOT NULL DEFAULT '', is_default_planner INTEGER NOT NULL DEFAULT 0,
+                    spawn_local INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS plugins (
                     plugin_id TEXT NOT NULL, slot_id TEXT NOT NULL, device_id TEXT NOT NULL,
                     name TEXT NOT NULL, version TEXT NOT NULL, permissions_json TEXT NOT NULL,
@@ -194,6 +200,36 @@ class Database:
                 self._seed_env_providers(conn)
                 if conn.execute("SELECT 1 FROM providers LIMIT 1").fetchone():
                     conn.execute("PRAGMA user_version=1")
+
+    def list_node_bindings(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM node_bindings ORDER BY created_at ASC, slot_id ASC").fetchall()]
+
+    def get_node_binding(self, slot_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM node_bindings WHERE slot_id=?", (slot_id,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_node_binding(self, slot_id: str, *, role: str, backend: str = "", device_id: str = "", display_name: str = "", workspace: str = "", is_default_planner: bool | None = None, spawn_local: bool | None = None) -> dict[str, Any]:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            old = conn.execute("SELECT * FROM node_bindings WHERE slot_id=?", (slot_id,)).fetchone()
+            vals = dict(old) if old else {"backend":"", "device_id":"", "display_name":"", "workspace":"", "is_default_planner":0, "spawn_local":0}
+            vals.update(role=role, backend=backend, device_id=device_id, display_name=display_name, workspace=workspace)
+            if is_default_planner is not None: vals["is_default_planner"] = int(bool(is_default_planner))
+            if spawn_local is not None: vals["spawn_local"] = int(bool(spawn_local))
+            if vals["is_default_planner"]: conn.execute("UPDATE node_bindings SET is_default_planner=0 WHERE slot_id!=?", (slot_id,))
+            conn.execute("INSERT INTO node_bindings(slot_id,role,backend,device_id,display_name,workspace,is_default_planner,spawn_local,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slot_id) DO UPDATE SET role=excluded.role,backend=excluded.backend,device_id=excluded.device_id,display_name=excluded.display_name,workspace=excluded.workspace,is_default_planner=excluded.is_default_planner,spawn_local=excluded.spawn_local,updated_at=excluded.updated_at", (slot_id, vals["role"], vals["backend"], vals["device_id"], vals["display_name"], vals["workspace"], vals["is_default_planner"], vals["spawn_local"], vals.get("created_at", now), now))
+        return self.get_node_binding(slot_id)
+
+    def delete_node_binding(self, slot_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("DELETE FROM node_bindings WHERE slot_id=?", (slot_id,)).rowcount > 0
+
+    def get_default_planner_slot(self) -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT slot_id FROM node_bindings WHERE is_default_planner=1 LIMIT 1").fetchone()
+            return row[0] if row else ""
 
     def provision_device(self, device_id, slot_id, digest):
         now = time.time()

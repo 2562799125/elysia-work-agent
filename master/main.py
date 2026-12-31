@@ -15,6 +15,7 @@ import time
 import uuid
 import subprocess
 import shutil
+import socket
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -43,6 +44,9 @@ except ImportError:
 
 
 ROOT = Path(__file__).resolve().parent
+BUILTIN_LOCAL_SLOTS = frozenset({"mac-codex", "mac-antigravity", "mac-gemini"})
+_SLOT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,47}$")
+_BACKEND_RE = re.compile(r"^(api|external_mcp|cli:[a-z0-9_-]+|mcp:[a-z0-9_-]+)$")
 
 
 def backend_catalog(slot: dict[str, Any] | None = None) -> dict[str, str]:
@@ -441,6 +445,7 @@ class HubState:
         # compatible with the legacy API_KEYS/API_BASE_URL fallback.
         self.pool = KeyPool(db=self.db, keys=API_KEYS, base_url=API_BASE_URL, cooldown_seconds=60.0)
         self.slots: dict[str, dict[str, Any]] = {}
+        self.local_workers: dict[str, subprocess.Popen] = {}
         self.db.stop_stale_pty_sessions()
         self.pty_sessions: dict[str, dict[str, dict]] = {}
         self.pty_session_buffers: dict[tuple[str, str], bytes] = {}
@@ -459,6 +464,8 @@ class HubState:
 
     def public_slot(self, slot: dict[str, Any]) -> dict[str, Any]:
         public = {k: v for k, v in slot.items() if k not in {"ws", "logs", "peer_host"}}
+        binding = self.db.get_node_binding(slot.get("slot_id", "")) or {}
+        public.update({"pinned_role": binding.get("role", ""), "pinned_backend": binding.get("backend", ""), "display_name": binding.get("display_name", ""), "is_default_planner": bool(binding.get("is_default_planner", 0)), "spawn_local": bool(binding.get("spawn_local", 0))})
         peer_host = slot.get("peer_host", "")
         try:
             if ipaddress.ip_address(peer_host) in ipaddress.ip_network("100.64.0.0/10"):
@@ -673,7 +680,12 @@ class HubState:
             if role not in {"planner", "coder", "reviewer", "general"}:
                 role = "general"
             async with self.lock:
+                binding = self.db.get_node_binding(slot_id)
                 device_id = str(msg.get("device_id") or slot_id).strip()
+                if binding and binding.get("device_id") and binding["device_id"] != device_id:
+                    raise HTTPException(403, "slot binding belongs to another device")
+                if binding:
+                    role = binding["role"]
                 existing = self.db.list_devices(device_id=device_id)
                 owner = self.db.list_devices(slot_id=slot_id)
                 token = token_from_request(ws)
@@ -682,6 +694,8 @@ class HubState:
                         or (owner and owner[0]["device_id"] != device_id)
                         or (token != HUB_TOKEN and self.db.device_by_token(token_digest(token or "")) != device_id)):
                     raise HTTPException(403, "device registration denied")
+                if binding and not binding.get("device_id"):
+                    self.db.upsert_node_binding(slot_id, role=binding["role"], backend=binding["backend"], device_id=device_id, display_name=binding["display_name"], workspace=binding["workspace"], is_default_planner=bool(binding["is_default_planner"]), spawn_local=bool(binding["spawn_local"]))
                 self.db.register_device(device_id, slot_id, msg)
                 self.db.audit("device_registered", device_id, slot_id)
                 old = self.slots.get(slot_id)
@@ -716,6 +730,9 @@ class HubState:
                     "capabilities": msg.get("capabilities") or [],
                     "plugin_versions": msg.get("plugin_versions") or {},
                 })
+                if binding and binding.get("backend"):
+                    slot["manual_backend"] = True
+                    _set_backend(slot, binding["backend"])
                 if not slot.get("manual_backend"):
                     rows = effective_backends(slot, self.pool.status())
                     _set_backend(slot, _recommended_backend(rows, slot.get("slot_id")) or default_backend)
@@ -909,6 +926,51 @@ def verify_token(token: Optional[str]) -> None:
     if token != HUB_TOKEN:
         raise HTTPException(401, "invalid HUB_TOKEN")
 
+def _resolve_binding_workspace(subdir: str) -> str:
+    base = Path(os.getenv("LOCAL_WORKSPACE", str(ROOT.parent))).expanduser().resolve()
+    value = str(subdir or "").strip()
+    if not value:
+        return str(base)
+    candidate = Path(value)
+    if candidate.is_absolute():
+        raise HTTPException(400, "无效工作子目录")
+    try:
+        target = (base / candidate).resolve()
+        target.relative_to(base)
+        return str(target)
+    except ValueError as exc:
+        raise HTTPException(400, "无效工作子目录") from exc
+
+def _worker_ws_url() -> str:
+    value = os.getenv("MASTER_WORKER_WS")
+    if value:
+        value = value.rstrip("/")
+        return value if value.endswith("/ws/worker") else value + "/ws/worker"
+    value = os.getenv("MASTER_HTTP_URL")
+    if value:
+        parts = urlsplit(value)
+        scheme = "wss" if parts.scheme == "https" else "ws"
+        return f"{scheme}://{parts.netloc}{parts.path.rstrip('/')}/ws/worker"
+    return f"ws://127.0.0.1:{int(os.getenv('PORT', '8000'))}/ws/worker"
+
+def _spawn_local_worker(slot_id: str, role: str, backend: str, workspace: str) -> subprocess.Popen:
+    env = os.environ.copy(); env.pop("CODEX_MAC_TOKEN", None)
+    if backend: env["AGENT_BACKEND"] = backend
+    proc = subprocess.Popen([sys.executable, str(ROOT.parent / "worker" / "worker.py"), "--master", _worker_ws_url(), "--slot-id", slot_id, "--role", role, "--workspace", workspace, "--host-name", socket.gethostname()], shell=False, env=env)
+    state.local_workers[slot_id] = proc
+    return proc
+
+def _stop_local_worker(slot_id: str) -> None:
+    proc = state.local_workers.pop(slot_id, None)
+    if proc is None or proc.poll() is not None: return
+    proc.terminate()
+    try: proc.wait(timeout=2)
+    except subprocess.TimeoutExpired: proc.kill()
+
+def _remote_ws_hint() -> str:
+    host = _cached_tailscale_ip() or os.getenv("MAC_TAILSCALE_IP", "") or "<MAC_TAILSCALE_IP>"
+    return f"ws://{host}:{int(os.getenv('PORT', '8000'))}/ws/worker"
+
 
 async def require_token(request: Request) -> None:
     verify_token(token_from_request(request))
@@ -924,7 +986,15 @@ async def require_worker_token(request: Request) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     state.db.init()
+    if not state.db.get_default_planner_slot() and not state.db.get_node_binding("mac-antigravity"):
+        state.db.upsert_node_binding("mac-antigravity", role="planner", is_default_planner=True, spawn_local=False)
+    if "pytest" not in sys.modules and os.getenv("AGENT_AUTO_SPAWN_BINDINGS", "1") == "1":
+        for binding in state.db.list_node_bindings():
+            if binding.get("spawn_local") and binding["slot_id"] not in BUILTIN_LOCAL_SLOTS and binding["slot_id"] not in state.local_workers:
+                _spawn_local_worker(binding["slot_id"], binding["role"], binding["backend"], binding["workspace"])
     yield
+    for sid in list(state.local_workers):
+        _stop_local_worker(sid)
     for slot in list(state.slots.values()):
         if slot.get("ws"):
             try:
@@ -951,6 +1021,66 @@ async def health() -> dict[str, Any]:
 @app.get("/api/state", dependencies=[Depends(require_token)])
 async def api_state() -> dict[str, Any]:
     return state.snapshot()
+
+@app.get("/api/bindings", dependencies=[Depends(require_token)])
+async def list_bindings() -> dict[str, Any]:
+    return {"bindings": state.db.list_node_bindings(), "default_planner": state.db.get_default_planner_slot()}
+
+@app.post("/api/bindings", dependencies=[Depends(require_token)])
+async def create_binding(payload: dict[str, Any]) -> dict[str, Any]:
+    sid, role = str(payload.get("slot_id", "")).strip(), str(payload.get("role", "")).strip()
+    backend, mode = str(payload.get("backend", "")).strip(), str(payload.get("mode", "remote"))
+    if not _SLOT_ID_RE.fullmatch(sid): raise HTTPException(400, "无效节点 ID")
+    if role not in {"planner", "coder", "reviewer"} or (backend and not _BACKEND_RE.fullmatch(backend)): raise HTTPException(400, "角色或后端无效")
+    if mode not in {"local", "remote"}: raise HTTPException(400, "模式无效")
+    if payload.get("set_default_planner") and role == "coder": raise HTTPException(400, "coder 不能作为默认 Planner")
+    if state.db.get_node_binding(sid) or sid in state.slots: raise HTTPException(409, "节点 ID 已存在")
+    workspace = _resolve_binding_workspace(str(payload.get("subdir", "")))
+    binding = state.db.upsert_node_binding(sid, role=role, backend=backend, display_name=str(payload.get("display_name", "")), workspace=workspace, is_default_planner=bool(payload.get("set_default_planner")), spawn_local=mode == "local")
+    if mode == "local":
+        try: _spawn_local_worker(sid, role, backend, workspace)
+        except OSError as exc:
+            state.db.delete_node_binding(sid); raise HTTPException(502, "启动本机节点失败") from exc
+    state.db.audit("binding_created", sid, json.dumps({"role": role, "backend": backend, "mode": mode}, ensure_ascii=False))
+    await state.broadcast({"type": "bindings_updated", "default_planner": state.db.get_default_planner_slot()})
+    command = f"HUB_TOKEN=<HUB_TOKEN> python worker/worker.py --master {_remote_ws_hint()} --slot-id {sid} --role {role} --workspace <WORKSPACE_PATH>"
+    return {"ok": True, "binding": binding, "spawned": mode == "local", "remote_command": command if mode == "remote" else ""}
+
+@app.patch("/api/bindings/{slot_id}", dependencies=[Depends(require_token)])
+async def patch_binding(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    old = state.db.get_node_binding(slot_id)
+    if not old: raise HTTPException(404, "binding not found")
+    prev_default = state.db.get_default_planner_slot()
+    role = payload.get("role", old["role"]); backend = payload.get("backend", old["backend"])
+    if role not in {"planner", "coder", "reviewer"} or (backend and not _BACKEND_RE.fullmatch(backend)): raise HTTPException(400, "角色或后端无效")
+    if payload.get("is_default_planner") and role == "coder": raise HTTPException(400, "coder 不能作为默认 Planner")
+    b = state.db.upsert_node_binding(slot_id, role=role, backend=backend, device_id=old["device_id"], display_name=payload.get("display_name", old["display_name"]), workspace=old["workspace"], is_default_planner=payload.get("is_default_planner"), spawn_local=bool(old["spawn_local"]))
+    if slot_id in state.slots:
+        slot = state.slots[slot_id]; slot["role"] = role; slot["manual_backend"] = bool(backend)
+        if backend == "":
+            slot["manual_backend"] = False
+            _set_backend(slot, _recommended_backend(effective_backends(slot), slot_id) or slot.get("default_backend", ""))
+        else: _set_backend(slot, backend)
+        await state.slot_update(slot)
+    if payload.get("is_default_planner") and prev_default and prev_default != slot_id and prev_default in state.slots:
+        await state.slot_update(state.slots[prev_default])
+    state.db.audit("binding_updated", slot_id, json.dumps({"role": role, "backend": backend, "display_name": b["display_name"], "is_default_planner": bool(b["is_default_planner"])}, ensure_ascii=False))
+    await state.broadcast({"type": "bindings_updated", "default_planner": state.db.get_default_planner_slot()})
+    return {"ok": True, "binding": b}
+
+@app.delete("/api/bindings/{slot_id}", dependencies=[Depends(require_token)])
+async def delete_binding(slot_id: str) -> dict[str, Any]:
+    if slot_id in BUILTIN_LOCAL_SLOTS: raise HTTPException(400, "内置节点不可删除，可修改角色或锁定后端")
+    _stop_local_worker(slot_id)
+    if not state.db.delete_node_binding(slot_id): raise HTTPException(404, "binding not found")
+    slot = state.slots.get(slot_id)
+    if slot and slot.get("ws"):
+        try: await slot["ws"].close(code=1000, reason="binding deleted")
+        except Exception: pass
+    state.slots.pop(slot_id, None)
+    state.db.audit("binding_deleted", slot_id, "")
+    await state.broadcast({"type": "bindings_updated", "default_planner": state.db.get_default_planner_slot()})
+    return {"ok": True, "deleted": slot_id}
 
 
 @app.get("/api/status", dependencies=[Depends(require_token)])
@@ -2328,6 +2458,9 @@ async def slot_backend(slot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         _require_backend(rows, backend, {"api", "cli", "external", "mcp"})
     slot["manual_backend"] = bool(backend)
     _set_backend(slot, backend or _recommended_backend(rows, slot.get("slot_id")) or slot.get("default_backend", ""))
+    old_binding = state.db.get_node_binding(slot_id)
+    state.db.upsert_node_binding(slot_id, role=slot.get("role", "general"), backend=backend, device_id=slot.get("device_id", ""), display_name=(old_binding or {}).get("display_name", ""), workspace=(old_binding or {}).get("workspace") or slot.get("workspace", ""), is_default_planner=(old_binding or {}).get("is_default_planner", False), spawn_local=(old_binding or {}).get("spawn_local", False))
+    state.db.audit("backend_pinned", slot_id, backend or "auto")
     await state.slot_update(slot)
     return {"slot": state.public_slot(slot), "backend": backend}
 
