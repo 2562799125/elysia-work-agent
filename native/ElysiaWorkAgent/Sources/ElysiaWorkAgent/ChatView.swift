@@ -4,6 +4,8 @@ struct ChatView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var draft = ""
     @State private var newBrain = "agy"
+    @State private var messageListChatID: String?
+    @State private var messageListCount = 0
 
     var body: some View {
         HSplitView {
@@ -91,9 +93,7 @@ struct ChatView: View {
 
     private func chatRailRow(_ chat: MasterChat) -> some View {
         Button {
-            Task {
-                await store.loadChat(chat.id)
-            }
+            store.selectChat(chat)
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -133,6 +133,7 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(store.selectedChatId == chat.id ? StarryTheme.accentSoft : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -328,34 +329,40 @@ struct ChatView: View {
                         thinkingCard
                             .id("thinking-\(chat.id)")
                     }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("bottom")
                 }
                 .padding(20)
             }
             .scrollContentBackground(.hidden)
             .onAppear {
-                scrollToLatest(chat, proxy: proxy, animated: false)
+                messageListChatID = chat.id
+                messageListCount = chat.messages.count
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
-            .onChange(of: chat.messages.count) { _, _ in
-                scrollToLatest(chat, proxy: proxy, animated: true)
+            .onChange(of: chat.id) { _, _ in
+                messageListChatID = chat.id
+                messageListCount = chat.messages.count
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            .onChange(of: chat.messages.count) { oldCount, newCount in
+                guard messageListChatID == chat.id, messageListCount == oldCount, newCount > oldCount else {
+                    messageListChatID = chat.id
+                    messageListCount = newCount
+                    return
+                }
+                messageListCount = newCount
+                withAnimation(.easeOut(duration: 0.12)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
             .onChange(of: store.thinkingChatIds.contains(chat.id)) { _, _ in
-                scrollToLatest(chat, proxy: proxy, animated: true)
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func scrollToLatest(_ chat: MasterChat, proxy: ScrollViewProxy, animated: Bool) {
-        guard let lastID = chat.messages.last?.id ?? (store.thinkingChatIds.contains(chat.id) ? "thinking-\(chat.id)" : nil) else {
-            return
-        }
-        if animated {
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(lastID, anchor: .bottom)
-            }
-        } else {
-            proxy.scrollTo(lastID, anchor: .bottom)
-        }
     }
 
     private func messageBubble(_ message: ChatMessage) -> some View {

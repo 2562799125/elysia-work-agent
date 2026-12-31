@@ -4,6 +4,14 @@ import AppKit
 import UniformTypeIdentifiers
 import UserNotifications
 
+private final class JSONDictBox: @unchecked Sendable {
+    let value: [String: Any]
+
+    init(_ value: [String: Any]) {
+        self.value = value
+    }
+}
+
 @MainActor final class WorkbenchStore: ObservableObject {
     // MARK: - Published state
 
@@ -72,6 +80,8 @@ import UserNotifications
     private var receiveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var toastToken = UUID()
+    private var chatCache: [String: MasterChat] = [:]
+    private var chatLoadGeneration: Int = 0
 
     private enum StoreError: LocalizedError {
         case invalidURL
@@ -389,9 +399,9 @@ import UserNotifications
                 let message = try await task.receive()
                 switch message {
                 case let .string(text):
-                    handleWebSocketData(Data(text.utf8))
+                    await handleWebSocketData(Data(text.utf8))
                 case let .data(data):
-                    handleWebSocketData(data)
+                    await handleWebSocketData(data)
                 @unknown default:
                     break
                 }
@@ -406,11 +416,11 @@ import UserNotifications
         }
     }
 
-    private func handleWebSocketData(_ data: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: data), let event = object as? [String: Any] else {
+    private func handleWebSocketData(_ data: Data) async {
+        guard let box = await decodeJSONDictionary(data) else {
             return
         }
-        handleWebSocketEvent(event)
+        handleWebSocketEvent(box.value)
     }
 
     private func handleWebSocketEvent(_ event: [String: Any]) {
@@ -473,7 +483,16 @@ import UserNotifications
     private func applySnapshot(_ event: [String: Any]) {
         let parsedSlots = jsonArray(event, "slots").compactMap { ($0 as? [String: Any]).flatMap(AgentSlot.init(json:)) }
         slots = parsedSlots
-        pipelines = jsonArray(event, "pipelines").compactMap { ($0 as? [String: Any]).flatMap(PipelineItem.init(json:)) }
+        let parsedPipelines = jsonArray(event, "pipelines").compactMap { ($0 as? [String: Any]).flatMap(PipelineItem.init(json:)) }
+        let pipelinesChanged = pipelines.count != parsedPipelines.count
+            || zip(pipelines, parsedPipelines).contains { current, incoming in
+                current.id != incoming.id
+                    || current.status != incoming.status
+                    || current.updatedAt != incoming.updatedAt
+            }
+        if pipelinesChanged {
+            pipelines = parsedPipelines
+        }
         backendsCatalog = jsonArray(event, "backends").compactMap { ($0 as? [String: Any]).flatMap(BackendOption.init(json:)) }
         selectedSlotId = selectedSlotId.isEmpty ? slots.first?.slotId ?? "" : selectedSlotId
     }
@@ -597,14 +616,32 @@ import UserNotifications
         if let chatDictionary = event["chat"] as? [String: Any], let summary = MasterChat(json: chatDictionary) {
             upsertChat(summary)
         }
-        if selectedChat?.id == message.chatId {
+        if var cachedChat = chatCache[message.chatId] {
+            if let index = cachedChat.messages.firstIndex(where: { $0.id == message.id }) {
+                cachedChat.messages[index] = message
+            } else {
+                cachedChat.messages.append(message)
+            }
+            cachedChat.messageCount = max(cachedChat.messageCount, cachedChat.messages.count)
+            chatCache[message.chatId] = cachedChat
+            upsertChat(cachedChat)
+            if selectedChat?.id == message.chatId {
+                selectedChat = cachedChat
+            }
+        } else if selectedChat?.id == message.chatId {
             var chat = selectedChat
             if let index = chat?.messages.firstIndex(where: { $0.id == message.id }) {
                 chat?.messages[index] = message
             } else {
                 chat?.messages.append(message)
             }
-            selectedChat = chat
+            if let chat {
+                var updatedChat = chat
+                updatedChat.messageCount = max(updatedChat.messageCount, updatedChat.messages.count)
+                chatCache[message.chatId] = updatedChat
+                upsertChat(updatedChat)
+                selectedChat = updatedChat
+            }
         }
         if message.role.lowercased() == "assistant" || message.role.lowercased() == "system" {
             thinkingChatIds.remove(message.chatId)
@@ -612,16 +649,22 @@ import UserNotifications
     }
 
     private func upsertChat(_ incoming: MasterChat) {
+        var merged = incoming
+        if let cached = chatCache[incoming.id], merged.messages.isEmpty, !cached.messages.isEmpty {
+            merged.messages = cached.messages
+            merged.messageCount = max(merged.messageCount, cached.messageCount)
+        }
         if let index = chats.firstIndex(where: { $0.id == incoming.id }) {
             let old = chats[index]
-            var merged = incoming
             if merged.messages.isEmpty, !old.messages.isEmpty {
                 merged.messages = old.messages
+                merged.messageCount = max(merged.messageCount, old.messageCount)
             }
             chats[index] = merged
         } else {
-            chats.insert(incoming, at: 0)
+            chats.insert(merged, at: 0)
         }
+        chatCache[merged.id] = merged
     }
 
     private func upsertPipeline(_ incoming: PipelineItem) {
@@ -658,17 +701,28 @@ import UserNotifications
     // MARK: - REST loading
 
     func refreshAll() async {
+        async let stateTask = refreshState()
+        async let bindingsTask = loadBindings()
+        async let workspacesTask = loadWorkspaces()
+        async let chatsTask = loadChats()
+        async let desktopDirsTask = loadDesktopDirs()
+        async let remoteInfoTask = loadRemoteInfo()
+
+        await stateTask
+        await bindingsTask
+        await workspacesTask
+        await chatsTask
+        await desktopDirsTask
+        await remoteInfoTask
+    }
+
+    private func refreshState() async {
         do {
             let snapshot = try await requestJSON(path: "/api/state")
             applySnapshot(snapshot)
         } catch {
             presentError(error, fallback: "刷新状态失败")
         }
-        await loadBindings()
-        await loadWorkspaces()
-        await loadDesktopDirs()
-        await loadChats()
-        await loadRemoteInfo()
     }
 
     func loadBindings() async {
@@ -712,7 +766,16 @@ import UserNotifications
     func loadChats() async {
         do {
             let response = try await requestJSON(path: "/api/chats")
-            chats = jsonArray(response, "chats").compactMap { ($0 as? [String: Any]).flatMap(MasterChat.init(json:)) }
+            var loadedChats = jsonArray(response, "chats").compactMap { ($0 as? [String: Any]).flatMap(MasterChat.init(json:)) }
+            for index in loadedChats.indices {
+                let chat = loadedChats[index]
+                if let cached = chatCache[chat.id], loadedChats[index].messages.isEmpty, !cached.messages.isEmpty {
+                    loadedChats[index].messages = cached.messages
+                    loadedChats[index].messageCount = max(loadedChats[index].messageCount, cached.messageCount)
+                }
+                chatCache[chat.id] = loadedChats[index]
+            }
+            chats = loadedChats
             if let selectedChatId, chats.contains(where: { $0.id == selectedChatId }) {
                 await loadChat(selectedChatId)
             } else if let first = chats.first {
@@ -727,15 +790,31 @@ import UserNotifications
         }
     }
 
-    func loadChat(_ chatId: String) async {
+    func selectChat(_ chat: MasterChat) {
+        selectedChatId = chat.id
+        selectedChat = chatCache[chat.id] ?? chat
+        chatLoadGeneration += 1
+        let gen = chatLoadGeneration
+        let id = chat.id
+        Task { [weak self] in
+            await self?.loadChat(id, generation: gen)
+        }
+    }
+
+    func loadChat(_ chatId: String, generation: Int? = nil) async {
         do {
             let response = try await requestJSON(path: "/api/chats/\(pathComponent(chatId))")
             guard let dictionary = response["chat"] as? [String: Any], let chat = MasterChat(json: dictionary) else {
                 throw StoreError.invalidResponse
             }
-            selectedChatId = chat.id
-            selectedChat = chat
+            chatCache[chat.id] = chat
             upsertChat(chat)
+            if (generation == nil && selectedChatId == chatId)
+                || (generation != nil && generation == chatLoadGeneration)
+                || selectedChatId == nil {
+                selectedChatId = chat.id
+                selectedChat = chat
+            }
         } catch {
             presentError(error, fallback: "加载聊天失败")
         }
@@ -765,7 +844,9 @@ import UserNotifications
             guard let dictionary = response["chat"] as? [String: Any], let chat = MasterChat(json: dictionary) else {
                 throw StoreError.invalidResponse
             }
+            chatCache[chat.id] = chat
             upsertChat(chat)
+            chatLoadGeneration += 1
             selectedChatId = chat.id
             selectedChat = chat
             return chat
@@ -783,6 +864,7 @@ import UserNotifications
                 body: ["title": title]
             )
             if let dictionary = response["chat"] as? [String: Any], let updated = MasterChat(json: dictionary) {
+                chatCache[updated.id] = updated
                 upsertChat(updated)
                 if selectedChat?.id == updated.id {
                     selectedChat = updated
@@ -796,6 +878,8 @@ import UserNotifications
     func deleteChat(_ chat: MasterChat) async {
         do {
             _ = try await requestJSON(path: "/api/chats/\(pathComponent(chat.id))", method: "DELETE", body: [:])
+            chatCache.removeValue(forKey: chat.id)
+            chatLoadGeneration += 1
             chats.removeAll { $0.id == chat.id }
             if selectedChat?.id == chat.id {
                 selectedChat = nil
@@ -817,6 +901,7 @@ import UserNotifications
                 body: ["workspace_path": path]
             )
             if let dictionary = response["chat"] as? [String: Any], let updated = MasterChat(json: dictionary) {
+                chatCache[updated.id] = updated
                 upsertChat(updated)
                 if selectedChat?.id == updated.id {
                     selectedChat = updated
@@ -858,16 +943,26 @@ import UserNotifications
     }
 
     private func appendMessageIfNeeded(_ message: ChatMessage) {
-        if selectedChat?.id == message.chatId {
-            if !(selectedChat?.messages.contains(where: { $0.id == message.id }) ?? false) {
-                selectedChat?.messages.append(message)
-            }
+        var chat = chatCache[message.chatId]
+            ?? (selectedChat?.id == message.chatId ? selectedChat : nil)
+            ?? chats.first(where: { $0.id == message.chatId })
+        if let selectedChat, selectedChat.id == message.chatId, selectedChat.messages.count > (chat?.messages.count ?? 0) {
+            chat = selectedChat
         }
-        if let index = chats.firstIndex(where: { $0.id == message.chatId }) {
-            if !chats[index].messages.contains(where: { $0.id == message.id }) {
-                chats[index].messages.append(message)
-                chats[index].messageCount = max(chats[index].messageCount, chats[index].messages.count)
-            }
+        if let listChat = chats.first(where: { $0.id == message.chatId }), listChat.messages.count > (chat?.messages.count ?? 0) {
+            chat = listChat
+        }
+        guard var chat else {
+            return
+        }
+        if !chat.messages.contains(where: { $0.id == message.id }) {
+            chat.messages.append(message)
+        }
+        chat.messageCount = max(chat.messageCount, chat.messages.count)
+        chatCache[message.chatId] = chat
+        upsertChat(chat)
+        if selectedChat?.id == message.chatId {
+            selectedChat = chat
         }
     }
 
@@ -1305,6 +1400,16 @@ import UserNotifications
         }
     }
 
+    private func decodeJSONDictionary(_ data: Data) async -> JSONDictBox? {
+        await Task.detached(priority: .userInitiated) { () -> JSONDictBox? in
+            guard let object = try? JSONSerialization.jsonObject(with: data),
+                  let dictionary = object as? [String: Any] else {
+                return nil
+            }
+            return JSONDictBox(dictionary)
+        }.value
+    }
+
     private func requestJSON(
         path: String,
         method: String = "GET",
@@ -1328,10 +1433,10 @@ import UserNotifications
         if data.isEmpty {
             return [:]
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data), let dictionary = object as? [String: Any] else {
+        guard let box = await decodeJSONDictionary(data) else {
             throw StoreError.invalidResponse
         }
-        return dictionary
+        return box.value
     }
 
     private func makeRequest(path: String, method: String, body: [String: Any]?) throws -> URLRequest {

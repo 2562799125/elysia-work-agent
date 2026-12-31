@@ -6,6 +6,8 @@ struct ContentView: View {
     @State private var showOffline = false
     @State private var showPipelines = false
 
+    private static let appIconImage: NSImage = NSApp.applicationIconImage
+
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -97,7 +99,7 @@ struct ContentView: View {
 
     private var sidebarHeader: some View {
         HStack(spacing: 10) {
-            Image(nsImage: NSApp.applicationIconImage)
+            Image(nsImage: Self.appIconImage)
                 .resizable()
                 .frame(width: 28, height: 28)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -318,24 +320,26 @@ struct ContentView: View {
         }
         .background(StarryTheme.bg)
         .overlay(alignment: .bottomTrailing) {
-            if let toast = store.toastMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: store.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    Text(toast)
-                        .lineLimit(2)
+            Group {
+                if let toast = store.toastMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: store.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        Text(toast)
+                            .lineLimit(2)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(store.toastIsError ? StarryTheme.rose : StarryTheme.green)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background(StarryTheme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.borderStrong))
+                    .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+                    .padding(18)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(store.toastIsError ? StarryTheme.rose : StarryTheme.green)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
-                .background(StarryTheme.card)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.borderStrong))
-                .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
-                .padding(18)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
+            .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
         }
-        .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
     }
 }
 
@@ -345,6 +349,7 @@ struct AgentRowView: View {
     @ObservedObject var store: WorkbenchStore
     let slot: AgentSlot
     @State private var isHovered = false
+    @State private var lastTapAt: Date = .distantPast
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -410,10 +415,14 @@ struct AgentRowView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
+            let now = Date()
             store.selectedSlotId = slot.slotId
-        }
-        .onTapGesture(count: 2) {
-            store.detailSlotId = slot.slotId
+            if now.timeIntervalSince(lastTapAt) < 0.35 {
+                store.detailSlotId = slot.slotId
+                lastTapAt = .distantPast
+            } else {
+                lastTapAt = now
+            }
         }
         .contextMenu {
             Button("详情") {
