@@ -11,7 +11,7 @@ import uuid
 import zlib
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Optional
 
 SENSITIVE_PERMISSIONS = frozenset({"system.service", "registry.write", "network.any", "credentials.read"})
 DEFAULT_PATH = Path(__file__).resolve().parent / "data" / "master.db"
@@ -152,6 +152,10 @@ class Database:
                     updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_providers_enabled_priority ON providers(enabled, priority, name);
+                CREATE TABLE IF NOT EXISTS local_workspaces (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+                    created_at REAL NOT NULL, last_used_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS master_chats (
                     chat_id TEXT PRIMARY KEY, title TEXT NOT NULL, brain TEXT NOT NULL,
                     external_session_id TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL
@@ -177,6 +181,9 @@ class Database:
                 """
             )
             conn.execute("BEGIN IMMEDIATE")
+            chat_columns = {row[1] for row in conn.execute("PRAGMA table_info(master_chats)")}
+            if "workspace_path" not in chat_columns:
+                conn.execute("ALTER TABLE master_chats ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
             pipeline_columns = {row[1] for row in conn.execute("PRAGMA table_info(pipelines)").fetchall()}
             if "model" not in pipeline_columns:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN model TEXT NOT NULL DEFAULT ''")
@@ -412,14 +419,46 @@ class Database:
             conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail,operator)
                             VALUES(?,?,?,?,?,?,?,?)""", (time.time(), event, device_id, slot_id, task_id, risk, detail, operator or 'operator'))
 
+    def list_local_workspaces(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM local_workspaces ORDER BY last_used_at DESC, created_at DESC")]
+
+    def add_local_workspace(self, path: str, name: str = "") -> dict[str, Any]:
+        now = time.time()
+        name = name or Path(path).name or path
+        with self._lock, self._connect() as conn:
+            conn.execute("""INSERT INTO local_workspaces(id,name,path,created_at,last_used_at) VALUES(?,?,?,?,?)
+                            ON CONFLICT(path) DO UPDATE SET name=excluded.name,last_used_at=excluded.last_used_at""",
+                         (uuid.uuid4().hex, name, path, now, now))
+            return dict(conn.execute("SELECT * FROM local_workspaces WHERE path=?", (path,)).fetchone())
+
+    def get_local_workspace(self, workspace_id: str) -> Optional[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM local_workspaces WHERE id=?", (workspace_id,)).fetchone()
+            return dict(row) if row else None
+
+    def delete_local_workspace(self, workspace_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("DELETE FROM local_workspaces WHERE id=?", (workspace_id,)).rowcount > 0
+
+    def is_local_workspace(self, path: str) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("SELECT 1 FROM local_workspaces WHERE path=?", (path,)).fetchone() is not None
+
+    def update_master_chat_workspace(self, chat_id: str, workspace_path: str) -> Optional[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE master_chats SET workspace_path=?,updated_at=? WHERE chat_id=?",
+                         (workspace_path, time.time(), chat_id))
+        return self.get_master_chat(chat_id)
+
     # ----- Unified master chat persistence -----
-    def create_master_chat(self, brain: str, title: str | None = None, chat_id: str | None = None) -> dict[str, Any]:
+    def create_master_chat(self, brain: str, title: str | None = None, chat_id: str | None = None, workspace_path: str = "") -> dict[str, Any]:
         chat_id = chat_id or uuid.uuid4().hex
         now = time.time()
         title = str(title or "新对话").strip() or "新对话"
         with self._lock, self._connect() as conn:
-            conn.execute("INSERT INTO master_chats(chat_id,title,brain,external_session_id,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                         (chat_id, title, str(brain), "", now, now))
+            conn.execute("INSERT INTO master_chats(chat_id,title,brain,external_session_id,created_at,updated_at,workspace_path) VALUES(?,?,?,?,?,?,?)",
+                         (chat_id, title, str(brain), "", now, now, workspace_path))
         return self.get_master_chat(chat_id, include_messages=False)
 
     def list_master_chats(self, limit: int = 200) -> list[dict[str, Any]]:

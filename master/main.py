@@ -1291,6 +1291,61 @@ def _chat_or_404(chat_id: str) -> dict[str, Any]:
     return chat
 
 
+def _workspace_directory(raw: Any) -> Path:
+    try:
+        if isinstance(raw, str) and raw.strip():
+            target = Path(raw).expanduser().resolve()
+            if target.is_dir() and target != Path("/"):
+                return target
+    except (OSError, ValueError, RuntimeError):
+        pass
+    raise HTTPException(400, "请选择有效的本地文件夹（不能为根目录）")
+
+
+@app.get("/api/workspaces", dependencies=[Depends(require_token)])
+async def list_workspaces(request: Request) -> dict[str, Any]:
+    rows = [{**w, "exists": Path(w["path"]).is_dir(), "is_git": (Path(w["path"]) / ".git").exists()} for w in state.db.list_local_workspaces()]
+    state.db.audit("workspaces_listed", operator=plugin_operator(request))
+    return {"workspaces": rows}
+
+
+@app.post("/api/workspaces", dependencies=[Depends(require_token)])
+async def add_workspace(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    target = _workspace_directory(payload.get("path"))
+    row = state.db.add_local_workspace(str(target), str(payload.get("name") or ""))
+    state.db.audit("workspace_added", detail=row["path"], operator=plugin_operator(request))
+    return {"workspace": row}
+
+
+@app.delete("/api/workspaces/{workspace_id}", dependencies=[Depends(require_token)])
+async def delete_workspace(workspace_id: str, request: Request) -> dict[str, Any]:
+    if not state.db.delete_local_workspace(workspace_id):
+        raise HTTPException(404, "workspace not found")
+    state.db.audit("workspace_deleted", detail=workspace_id, operator=plugin_operator(request))
+    return {"ok": True, "id": workspace_id}
+
+
+@app.post("/api/local/pick-folder", dependencies=[Depends(require_token)])
+async def pick_local_folder(request: Request) -> dict[str, Any]:
+    if sys.platform != "darwin":
+        raise HTTPException(501, "仅支持在 macOS 本机弹出文件夹选择器")
+    try:
+        result = await asyncio.to_thread(
+            subprocess.run,
+            ["osascript", "-e", 'POSIX path of (choose folder with prompt "选择要引入的工作区文件夹")'],
+            capture_output=True, text=True, timeout=120, check=False, shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(502, "本地文件夹选择器未能完成") from exc
+    if result.returncode != 0:
+        state.db.audit("workspace_picker_cancelled", operator=plugin_operator(request))
+        return {"cancelled": True}
+    target = _workspace_directory(result.stdout.strip())
+    row = state.db.add_local_workspace(str(target))
+    state.db.audit("workspace_added", detail=row["path"], operator=plugin_operator(request))
+    return {"cancelled": False, "workspace": {**row, "exists": True, "is_git": (target / ".git").exists()}}
+
+
 @app.get("/api/chats", dependencies=[Depends(require_token)])
 async def list_master_chats() -> dict[str, Any]:
     return {"chats": state.db.list_master_chats()}
@@ -1301,7 +1356,8 @@ async def create_master_chat(payload: dict[str, Any]) -> dict[str, Any]:
     brain = str(payload.get("brain") or "").strip().lower()
     if brain not in ALLOWED_CHAT_BRAINS:
         raise HTTPException(400, "brain must be one of codex, gemini, agy, antigravity")
-    return {"chat": state.db.create_master_chat(brain, payload.get("title"))}
+    workspace_path = _validated_chat_workspace(payload.get("workspace_path", ""))
+    return {"chat": state.db.create_master_chat(brain, payload.get("title"), workspace_path=workspace_path)}
 
 
 @app.get("/api/chats/pending", dependencies=[Depends(require_token)])
@@ -1316,13 +1372,19 @@ async def get_master_chat(chat_id: str) -> dict[str, Any]:
 
 @app.patch("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
 async def rename_master_chat(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    if not {"title", "workspace_path"}.intersection(payload):
+        raise HTTPException(400, "title or workspace_path is required")
     title = str(payload.get("title") or "").strip()
-    if not title:
+    if "title" in payload and not title:
         raise HTTPException(400, "title is required")
-    chat = state.db.rename_master_chat(chat_id, title)
-    if not chat:
-        raise HTTPException(404, "chat not found")
-    state.db.audit("master_chat_renamed", task_id=chat_id, detail=title, operator=request.headers.get("X-Operator", "operator"))
+    workspace_path = _validated_chat_workspace(payload["workspace_path"]) if "workspace_path" in payload else None
+    chat = _chat_or_404(chat_id)
+    if "title" in payload:
+        chat = state.db.rename_master_chat(chat_id, title)
+    if workspace_path is not None:
+        chat = state.db.update_master_chat_workspace(chat_id, workspace_path)
+    event = "master_chat_updated" if "workspace_path" in payload else "master_chat_renamed"
+    state.db.audit(event, task_id=chat_id, detail=json.dumps(payload, ensure_ascii=False), operator=request.headers.get("X-Operator", "operator"))
     return {"chat": chat}
 
 
@@ -1429,7 +1491,7 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
         response["status"] = "waiting_bridge"
         response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
     elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini", "agy"}:
-        chat_cwd = _resolve_chat_cwd(payload.get("subdir"))
+        chat_cwd = _resolve_chat_cwd(payload.get("subdir") or chat.get("workspace_path") or None)
         asyncio.create_task(_auto_reply_master_chat(chat_id, chat["brain"], content, cwd=chat_cwd))
         response["status"] = "auto_replying"
     return response
@@ -2118,10 +2180,35 @@ def _terminal_slot(slot_id):
     return slot
 
 
+def _is_allowed_workspace_path(raw: str) -> Optional[Path]:
+    try:
+        base_root = Path(os.getenv("LOCAL_WORKSPACE") or os.getenv("WORKSPACE_ROOT") or ROOT.parent).expanduser().resolve()
+        candidate = Path(raw).expanduser()
+        target = (candidate if candidate.is_absolute() else (base_root / candidate)).resolve()
+        if not target.is_dir() or target == Path("/"):
+            return None
+        if state.db.is_local_workspace(str(target)) or target.is_relative_to(base_root):
+            return target
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+def _validated_chat_workspace(raw: Any) -> str:
+    if raw == "":
+        return ""
+    allowed = _is_allowed_workspace_path(raw) if isinstance(raw, str) and raw.strip() else None
+    if allowed is None:
+        raise HTTPException(400, "未授权的工作区路径，请先引入本地文件夹")
+    return str(allowed)
+
+
 def _resolve_chat_cwd(subdir: str | None) -> str | None:
     base_root = Path(os.getenv("LOCAL_WORKSPACE") or os.getenv("WORKSPACE_ROOT") or ROOT.parent).expanduser().resolve()
     if not subdir:
         return str(base_root) if base_root.is_dir() else None
+    if Path(str(subdir)).expanduser().is_absolute():
+        return _validated_chat_workspace(str(subdir))
     target = (base_root / str(subdir)).resolve()
     try:
         target.relative_to(base_root)
