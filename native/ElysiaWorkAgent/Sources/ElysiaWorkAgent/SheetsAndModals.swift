@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreImage.CIFilterBuiltins
 
 // MARK: - Slot detail sheet
 
@@ -816,6 +817,8 @@ struct CommandPaletteSheet: View {
 struct SettingsView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var selectedRepoPath = ""
+    @State private var pairURL = ""
+    @State private var showPairingQR = false
 
     var body: some View {
         Form {
@@ -864,6 +867,48 @@ struct SettingsView: View {
                 }
             }
 
+            Section("手机配对二维码（iOS elysia mobile）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("用自己的 iPhone 扫描二维码，快速填入工作台地址和配对信息。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(StarryTheme.textSecondary)
+
+                    TextField("服务器地址", text: $pairURL)
+                        .textFieldStyle(.roundedBorder)
+
+                    Button(showPairingQR ? "隐藏二维码" : "显示配对二维码") {
+                        showPairingQR.toggle()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.accent)
+                    .disabled(store.pairingQRString(serverURL: pairURL) == nil && !showPairingQR)
+
+                    if showPairingQR,
+                       let pairingString = store.pairingQRString(serverURL: pairURL),
+                       let qrImage = generateQRCode(from: pairingString) {
+                        VStack(spacing: 9) {
+                            Image(nsImage: qrImage)
+                                .interpolation(.none)
+                                .resizable()
+                                .frame(width: 220, height: 220)
+                        }
+                        .padding(12)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.borderStrong))
+
+                        Text("二维码包含 HUB_TOKEN，仅限使用你自己的 iPhone 扫描，切勿截图外传。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(StarryTheme.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if !store.hasHubToken {
+                        Text("检测到 HUB_TOKEN 后才可生成配对二维码。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(StarryTheme.textMuted)
+                    }
+                }
+            }
+
             HStack {
                 Spacer()
                 Button("保存并重连") {
@@ -879,12 +924,44 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500)
+        .frame(width: 540, height: 560)
         .padding(18)
         .background(StarryTheme.bg)
         .onAppear {
             selectedRepoPath = store.repoPath
+            let macIP = store.remoteInfo.macTailscaleIp.trimmingCharacters(in: .whitespacesAndNewlines)
+            pairURL = macIP.isEmpty ? store.serverURLString : "http://\(macIP):\(store.port)"
+            showPairingQR = false
         }
+    }
+
+    private func generateQRCode(from value: String) -> NSImage? {
+        guard let data = value.data(using: .utf8) else {
+            return nil
+        }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = data
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage,
+              let cgImage = CIContext().createCGImage(output, from: output.extent.integral) else {
+            return nil
+        }
+
+        let size = NSSize(width: 220, height: 220)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        NSGraphicsContext.current?.imageInterpolation = .none
+        let source = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        source.draw(
+            in: NSRect(origin: .zero, size: size),
+            from: NSRect(origin: .zero, size: source.size),
+            operation: .sourceOver,
+            fraction: 1
+        )
+        image.unlockFocus()
+        return image
     }
 
     private func chooseRepositoryDirectory() {

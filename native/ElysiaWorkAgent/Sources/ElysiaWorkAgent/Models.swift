@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent"
+    static let displayName = "elysia work agent v1.02"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "1.01"
-    static let build = "2"
-    static let tag = "v1.01"
-    static let versionBadge = "v1.01"
+    static let shortVersion = "1.02"
+    static let build = "3"
+    static let tag = "v1.02"
+    static let versionBadge = "v1.02"
     static let versionLabel = versionBadge
 }
 
@@ -342,8 +342,8 @@ struct AgentSlot: Identifiable, Hashable {
     }
 
     var primaryApp: String {
-        let value = backend.lowercased()
-        if value.contains("antigravity") || value == "agy" {
+        let value = "\(slotId) \(backend)".lowercased()
+        if value.contains("antigravity") || value.contains("agy") {
             return "antigravity"
         }
         if value.contains("codex") {

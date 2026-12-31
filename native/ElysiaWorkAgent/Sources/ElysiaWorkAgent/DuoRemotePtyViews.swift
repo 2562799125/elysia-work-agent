@@ -6,24 +6,44 @@ struct DuoView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var draft = ""
 
+    private let emptyStateMessage = "双端交流用于跨桌面端 Agent（MCP 桌面端 / 节点通道）协同派发。左侧选发起端，右侧勾选执行端，可直接并发下发指令。"
+
     var body: some View {
-        HSplitView {
+        HStack(spacing: 12) {
             initiatorColumn
-                .frame(minWidth: 230, idealWidth: 260)
+                .frame(width: 268)
+                .frame(maxHeight: .infinity)
+
             timelineColumn
-                .frame(minWidth: 390, idealWidth: 540)
+                .frame(minWidth: 380, maxWidth: .infinity)
+                .frame(maxHeight: .infinity)
+
             targetsColumn
-                .frame(minWidth: 260, idealWidth: 320)
+                .frame(width: 320)
+                .frame(maxHeight: .infinity)
         }
         .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(StarryTheme.bg)
+        .onAppear {
+            ensureDuoSelection()
+        }
+        .onChange(of: store.defaultPlanner) { _, _ in
+            ensureDuoSelection()
+        }
+        .onChange(of: store.onlineSlots.map { $0.slotId }) { _, _ in
+            ensureDuoSelection()
+        }
+        .onChange(of: store.duoSourceId) { _, _ in
+            ensureDuoSelection()
+        }
     }
 
     private var initiatorColumn: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            columnTitle("发起端", icon: "arrow.up.right.circle")
+        VStack(alignment: .leading, spacing: 11) {
+            columnTitle("发起端桌面端", icon: "arrow.up.right.circle")
 
-            Picker("源端", selection: $store.duoSourceId) {
+            Picker("选择发起端", selection: $store.duoSourceId) {
                 Text("选择源端")
                     .tag("")
                 ForEach(store.onlineSlots) { slot in
@@ -36,47 +56,133 @@ struct DuoView: View {
                 }
             }
             .pickerStyle(.menu)
-            .labelsHidden()
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let source = store.slot(for: store.duoSourceId) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(duoSlotColor(source))
-                            .frame(width: 8, height: 8)
-                        Text(source.statusChinese)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(duoSlotColor(source))
-                    }
-                    Text(source.hostName.isEmpty ? source.slotId : source.hostName)
-                        .font(.system(size: 11))
-                        .foregroundStyle(StarryTheme.textSecondary)
-                    if !source.backend.isEmpty {
-                        duoPill(source.backend, color: StarryTheme.accent)
-                    }
-                    if !slotPrimaryApp(source).isEmpty {
-                        Button {
-                            Task {
-                                await store.openLocalApp(slotPrimaryApp(source))
-                            }
-                        } label: {
-                            Label("打开软件", systemImage: "macwindow")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                sourceStatusCard(source)
+                sourceActions(source)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("等待在线发起端")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                    Text("连接桌面端后会自动选择默认 Planner，也可以从上方 picker 手动选择。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StarryTheme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(StarryTheme.card)
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.border))
-            } else {
-                Text("选择发起端桌面端后，可查看其状态/日志，并通过 MCP 或节点通道协同派发给右侧执行端集合。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(StarryTheme.textMuted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+
+            HStack {
+                Text("最近 10 条日志")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                Spacer()
+                Button {
+                    Task {
+                        await store.refreshAll()
+                    }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            sourceLogs
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(14)
+        .background(StarryTheme.card.opacity(0.65))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(StarryTheme.border))
+    }
+
+    private func sourceStatusCard(_ source: AgentSlot) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(duoSlotColor(source))
+                    .frame(width: 9, height: 9)
+                Text(source.isOnline ? source.statusChinese : "离线")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(duoSlotColor(source))
+                Spacer(minLength: 0)
+                if source.ptyActiveCount > 0 {
+                    Text("PTY ×\(source.ptyActiveCount)")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(StarryTheme.amber)
+                }
+            }
+
+            statusLine("主机", source.hostName.isEmpty ? "未提供" : source.hostName)
+            statusLine("Tailscale", source.tailscaleIp.isEmpty ? "未提供" : source.tailscaleIp)
+
+            HStack(spacing: 5) {
+                duoPill(source.role, color: StarryTheme.textSecondary)
+                if !source.backend.isEmpty {
+                    duoPill(source.backend, color: StarryTheme.accent)
+                }
+            }
+
+            let activity = [source.currentStage, source.currentCommand]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !activity.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("当前任务")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textMuted)
+                    Text(activity.joined(separator: " · "))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(StarryTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.border))
+    }
+
+    private func sourceActions(_ source: AgentSlot) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible(minimum: 90)), GridItem(.flexible(minimum: 90))],
+            alignment: .leading,
+            spacing: 7
+        ) {
+            if !slotPrimaryApp(source).isEmpty {
+                Button {
+                    Task {
+                        await store.openLocalApp(slotPrimaryApp(source))
+                    }
+                } label: {
+                    Label("打开桌面软件", systemImage: "macwindow")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if !source.tailscaleIp.isEmpty {
+                Button {
+                    openRemoteView(for: source)
+                } label: {
+                    Label("看画面", systemImage: "rectangle.inset.filled")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Button {
+                store.openTerminal(for: source.slotId)
+            } label: {
+                Label("进终端", systemImage: "terminal")
+            }
+            .buttonStyle(.bordered)
 
             Button {
                 Task {
@@ -84,51 +190,59 @@ struct DuoView: View {
                 }
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.bordered)
+        }
+        .font(.system(size: 10, weight: .medium))
+        .controlSize(.small)
+    }
 
-            Text("最近日志")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(StarryTheme.textSecondary)
-                .padding(.top, 4)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    if let source = store.slot(for: store.duoSourceId), !source.logs.isEmpty {
-                        ForEach(Array(source.logs.suffix(12).reversed()), id: \.self) { line in
-                            Text(line)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(StarryTheme.textSecondary)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        Text("暂无日志")
-                            .font(.system(size: 10))
-                            .foregroundStyle(StarryTheme.textMuted)
+    private var sourceLogs: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 5) {
+                if let source = store.slot(for: store.duoSourceId), !source.logs.isEmpty {
+                    ForEach(Array(source.logs.suffix(10).reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(StarryTheme.textSecondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 1)
                     }
+                } else {
+                    Text("暂无日志")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StarryTheme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .frame(maxHeight: .infinity)
         }
-        .padding(14)
-        .background(StarryTheme.card.opacity(0.65))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(StarryTheme.border))
+        .padding(9)
+        .background(StarryTheme.sidebarBg)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.border))
     }
 
     private var timelineColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
-            columnTitle("时间线与派发", icon: "point.3.connected.trianglepath.dotted")
+            columnTitle("时间线与协同派发", icon: "point.3.connected.trianglepath.dotted")
 
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if store.duoEvents.isEmpty {
-                            Text("消息流会显示在这里。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(StarryTheme.textMuted)
-                                .padding(.top, 8)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Image(systemName: "arrow.left.arrow.right.circle")
+                                    .font(.system(size: 24))
+                                    .foregroundStyle(StarryTheme.accent)
+                                Text(emptyStateMessage)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(StarryTheme.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(StarryTheme.card)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.border))
                         } else {
                             ForEach(store.duoEvents) { event in
                                 duoEventRow(event)
@@ -136,7 +250,7 @@ struct DuoView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 }
                 .onChange(of: store.duoEvents.count) { _, _ in
                     if let lastID = store.duoEvents.last?.id {
@@ -148,46 +262,68 @@ struct DuoView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(spacing: 9) {
+            HStack(spacing: 7) {
+                Text("快捷模板")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textMuted)
+                quickTemplateButton("同步状态")
+                quickTemplateButton("检查改动")
+                quickTemplateButton("运行测试")
+                Spacer(minLength: 0)
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
                 TextField("输入要转发或派发的消息…", text: $draft, axis: .vertical)
-                    .lineLimit(1...4)
+                    .lineLimit(1...3)
                     .textFieldStyle(.plain)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 34)
+                    .layoutPriority(1)
                     .background(StarryTheme.card)
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.borderStrong))
                     .onSubmit {
                         sendToSource()
                     }
 
-                HStack(spacing: 8) {
-                    Button("发送给源端") {
-                        sendToSource()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(StarryTheme.accent)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    Button("派发给执行端集合 (\(store.duoTargetIds.count))") {
-                        let content = draft
-                        draft = ""
-                        Task {
-                            await store.dispatchDuoTargets(content)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.duoTargetIds.isEmpty)
-
-                    Spacer()
+                Button("发送给源端") {
+                    sendToSource()
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.accent)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("派发给执行端 (\(store.duoTargetIds.count))") {
+                    let content = draft
+                    draft = ""
+                    Task {
+                        await store.dispatchDuoTargets(content)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(
+                    draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || store.duoTargetIds.isEmpty
+                )
             }
-            .padding(11)
+            .font(.system(size: 10, weight: .medium))
+            .controlSize(.small)
+            .padding(10)
             .background(StarryTheme.sidebarBg)
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
         }
         .padding(14)
         .background(StarryTheme.card.opacity(0.65))
         .overlay(RoundedRectangle(cornerRadius: 11).stroke(StarryTheme.border))
+    }
+
+    private func quickTemplateButton(_ title: String) -> some View {
+        Button(title) {
+            draft = title
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .font(.system(size: 10, weight: .medium))
     }
 
     private func duoEventRow(_ event: DuoEvent) -> some View {
@@ -218,15 +354,13 @@ struct DuoView: View {
 
     private var targetsColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 columnTitle("执行端集合", icon: "person.3")
-                Spacer()
+                Spacer(minLength: 0)
                 Menu {
-                    let candidates = store.onlineSlots.filter {
-                        $0.slotId != store.duoSourceId && !store.duoTargetIds.contains($0.slotId)
-                    }
+                    let candidates = onlineTargetSlots.filter { !store.duoTargetIds.contains($0.slotId) }
                     if candidates.isEmpty {
-                        Text("没有可加入的在线节点")
+                        Text("在线节点都已加入")
                     } else {
                         ForEach(candidates) { slot in
                             Button(slot.label) {
@@ -235,27 +369,51 @@ struct DuoView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 26, height: 26)
+                    Text("＋ 添加")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(StarryTheme.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
                         .background(StarryTheme.card)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(StarryTheme.border))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(Capsule().stroke(StarryTheme.borderStrong))
+                        .clipShape(Capsule())
                 }
+                .menuIndicator(.hidden)
                 .menuStyle(.borderlessButton)
-                .help("添加节点")
+                .help("添加在线执行端")
             }
 
-            Button("全部加入") {
-                store.addAllOnlineDuoTargets()
+            HStack(spacing: 7) {
+                Button("全选") {
+                    store.addAllOnlineDuoTargets()
+                }
+                Button("清空") {
+                    store.duoTargetIds.removeAll()
+                }
+                Spacer(minLength: 0)
+                Text("\(store.duoTargetIds.count) 台已加入")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(StarryTheme.textMuted)
             }
-            .font(.system(size: 11, weight: .medium))
             .buttonStyle(.bordered)
+            .controlSize(.small)
 
             ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(store.duoTargetIds, id: \.self) { slotID in
-                        if let slot = store.slot(for: slotID) {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if onlineTargetSlots.isEmpty && offlineSelectedTargetSlots.isEmpty {
+                        Text("当前没有在线执行端。连接节点后会显示可勾选卡片。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(StarryTheme.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(StarryTheme.sidebarBg)
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
+                    } else {
+                        ForEach(onlineTargetSlots) { slot in
+                            duoTargetCard(slot)
+                        }
+                        ForEach(offlineSelectedTargetSlots) { slot in
                             duoTargetCard(slot)
                         }
                     }
@@ -268,14 +426,40 @@ struct DuoView: View {
         .overlay(RoundedRectangle(cornerRadius: 11).stroke(StarryTheme.border))
     }
 
+    private var onlineTargetSlots: [AgentSlot] {
+        store.onlineSlots.filter { $0.slotId != store.duoSourceId }
+    }
+
+    private var offlineSelectedTargetSlots: [AgentSlot] {
+        store.duoTargetIds
+            .compactMap { store.slot(for: $0) }
+            .filter { !$0.isOnline && $0.slotId != store.duoSourceId }
+    }
+
     private func duoTargetCard(_ slot: AgentSlot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let selected = store.duoTargetIds.contains(slot.slotId)
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
+                Button {
+                    if selected {
+                        store.removeDuoTarget(slot.slotId)
+                    } else {
+                        store.addDuoTarget(slot.slotId)
+                    }
+                } label: {
+                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(selected ? StarryTheme.accent : StarryTheme.textMuted)
+                }
+                .buttonStyle(.plain)
+                .help(selected ? "移出执行端集合" : "加入执行端集合")
+
                 Circle()
                     .fill(duoSlotColor(slot))
                     .frame(width: 8, height: 8)
                 Text(slot.label)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(StarryTheme.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -288,42 +472,69 @@ struct DuoView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(StarryTheme.textMuted)
             }
+
             HStack(spacing: 5) {
                 duoPill(slot.role, color: StarryTheme.textSecondary)
                 if !slot.backend.isEmpty {
                     duoPill(slot.backend, color: StarryTheme.accent)
                 }
+                Text(slot.isOnline ? slot.statusChinese : "离线")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(duoSlotColor(slot))
+                Spacer(minLength: 0)
             }
+
             HStack(spacing: 7) {
                 Button("看画面") {
-                    store.selectedSlotId = slot.slotId
-                    if !slot.tailscaleIp.isEmpty {
-                        Task {
-                            await store.openRustDesk(target: slot.tailscaleIp, metaKey: slot.slotId)
-                        }
-                    } else {
-                        store.selectedTab = .remote
-                    }
+                    openRemoteView(for: slot)
                 }
-                .font(.system(size: 10, weight: .medium))
                 .buttonStyle(.bordered)
 
                 Button("进终端") {
                     store.openTerminal(for: slot.slotId)
                 }
-                .font(.system(size: 10, weight: .medium))
                 .buttonStyle(.bordered)
             }
+            .font(.system(size: 10, weight: .medium))
+            .controlSize(.small)
         }
         .padding(10)
-        .background(StarryTheme.sidebarBg)
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? StarryTheme.accent.opacity(0.08) : StarryTheme.sidebarBg)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? StarryTheme.accent.opacity(0.55) : StarryTheme.border))
+    }
+
+    private func ensureDuoSelection() {
+        if store.duoSourceId.isEmpty {
+            let candidate = store.onlineSlots.first(where: { $0.slotId == store.defaultPlanner })
+                ?? store.onlineSlots.first(where: { $0.role.lowercased() == "planner" })
+                ?? store.onlineSlots.first
+            if let candidate {
+                store.duoSourceId = candidate.slotId
+            }
+        }
+        if !store.duoSourceId.isEmpty {
+            store.duoTargetIds.removeAll { $0 == store.duoSourceId }
+        }
     }
 
     private func columnTitle(_ title: String, icon: String) -> some View {
         Label(title, systemImage: icon)
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(StarryTheme.textPrimary)
+    }
+
+    private func statusLine(_ title: String, _ value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(StarryTheme.textMuted)
+            Text(value)
+                .font(.system(size: 10))
+                .foregroundStyle(StarryTheme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 
     private func duoPill(_ text: String, color: Color) -> some View {
@@ -341,6 +552,17 @@ struct DuoView: View {
             return StarryTheme.textMuted
         }
         return slot.status.lowercased() == "busy" ? StarryTheme.amber : StarryTheme.green
+    }
+
+    private func openRemoteView(for slot: AgentSlot) {
+        store.selectedSlotId = slot.slotId
+        if !slot.tailscaleIp.isEmpty {
+            Task {
+                await store.openRustDesk(target: slot.tailscaleIp, metaKey: slot.slotId)
+            }
+        } else {
+            store.selectedTab = .remote
+        }
     }
 
     private func sendToSource() {

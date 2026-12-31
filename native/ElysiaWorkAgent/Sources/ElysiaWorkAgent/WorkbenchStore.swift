@@ -165,6 +165,22 @@ private final class JSONDictBox: @unchecked Sendable {
         "http://127.0.0.1:\(port)"
     }
 
+    func pairingQRString(serverURL: String) -> String? {
+        let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty, !hubToken.isEmpty else {
+            return nil
+        }
+        var components = URLComponents()
+        components.scheme = "elysia-pair"
+        components.host = "pair"
+        components.queryItems = [
+            URLQueryItem(name: "url", value: trimmed),
+            URLQueryItem(name: "token", value: hubToken)
+        ]
+        return components.string
+    }
+
     func slot(for id: String) -> AgentSlot? {
         slots.first { $0.slotId == id }
     }

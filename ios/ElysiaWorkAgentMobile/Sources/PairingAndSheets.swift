@@ -17,7 +17,7 @@ struct PairingSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     MobileCard {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("elysia mobile · v1.01")
+                            Text(MobileAppInfo.displayName)
                                 .font(.title3.weight(.bold))
                                 .foregroundStyle(MobileTheme.textPrimary)
                             HStack(spacing: 7) {
