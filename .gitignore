@@ -32,3 +32,5 @@ desktop/out/
 # Local bundles and logs
 windows_worker_bundle.zip
 master/local.log
+native/ElysiaWorkAgent/.build/
+native/build/

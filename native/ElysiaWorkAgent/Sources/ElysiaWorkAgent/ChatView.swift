@@ -1,0 +1,471 @@
+import SwiftUI
+
+struct ChatView: View {
+    @ObservedObject var store: WorkbenchStore
+    @State private var draft = ""
+    @State private var newBrain = "agy"
+
+    var body: some View {
+        HSplitView {
+            chatRail
+                .frame(minWidth: 232, idealWidth: 252, maxWidth: 300)
+
+            chatPane
+                .frame(minWidth: 560)
+        }
+        .background(StarryTheme.bg)
+    }
+
+    // MARK: - Chat rail
+
+    private var chatRail: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        _ = await store.createChat(
+                            brain: newBrain,
+                            title: "新对话",
+                            workspacePath: store.selectedWorkspace.isEmpty ? nil : store.selectedWorkspace
+                        )
+                    }
+                } label: {
+                    Label("新对话", systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.accent)
+
+                Menu {
+                    brainMenuButton("agy", title: "Antigravity CLI (agy)")
+                    brainMenuButton("codex", title: "Codex CLI")
+                    brainMenuButton("gemini", title: "Gemini CLI")
+                } label: {
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                        .frame(width: 30, height: 28)
+                        .background(StarryTheme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(StarryTheme.border))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .menuStyle(.borderlessButton)
+                .help("当前脑")
+            }
+            .padding(12)
+
+            Divider()
+                .overlay(StarryTheme.border)
+
+            ScrollView {
+                LazyVStack(spacing: 5) {
+                    ForEach(store.chats) { chat in
+                        chatRailRow(chat)
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .background(StarryTheme.sidebarBg)
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(StarryTheme.border)
+                .frame(width: 1)
+        }
+    }
+
+    private func brainMenuButton(_ brain: String, title: String) -> some View {
+        Button {
+            newBrain = brain
+        } label: {
+            HStack {
+                Text(title)
+                if newBrain == brain {
+                    Spacer()
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+    }
+
+    private func chatRailRow(_ chat: MasterChat) -> some View {
+        Button {
+            Task {
+                await store.loadChat(chat.id)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(chat.title.isEmpty ? "新对话" : chat.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("\(chat.messageCount)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StarryTheme.textMuted)
+                }
+
+                HStack(spacing: 5) {
+                    Text(chat.brainLabel)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(StarryTheme.accent)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(formatEpoch(chat.updatedAt ?? chat.createdAt))
+                        .font(.system(size: 9))
+                        .foregroundStyle(StarryTheme.textMuted)
+                }
+
+                if !chat.workspacePath.isEmpty {
+                    Text("📁 \(workspaceLabel(chat.workspacePath))")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(StarryTheme.card)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(store.selectedChatId == chat.id ? StarryTheme.accentSoft : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("绑定 / 切换工作区…") {
+                store.workspaceModalChat = chat
+            }
+            Button("引入新文件夹…") {
+                Task {
+                    await store.pickLocalFolder(bindChat: chat)
+                }
+            }
+            Button("重命名…") {
+                store.renameChatTarget = chat
+            }
+            Divider()
+            Button("删除", role: .destructive) {
+                Task {
+                    await store.deleteChat(chat)
+                }
+            }
+        }
+    }
+
+    // MARK: - Main pane
+
+    @ViewBuilder
+    private var chatPane: some View {
+        if let chat = store.selectedChat {
+            VStack(spacing: 0) {
+                chatToolbar(chat)
+                Divider()
+                    .overlay(StarryTheme.border)
+                messageList(chat)
+                composer(chat)
+            }
+            .background(StarryTheme.bg)
+        } else {
+            emptyChatState
+        }
+    }
+
+    private func chatToolbar(_ chat: MasterChat) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(chat.title.isEmpty ? "新对话" : chat.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                    .lineLimit(1)
+                Text(chat.brainLabel)
+                    .font(.system(size: 11))
+                    .foregroundStyle(StarryTheme.accent)
+            }
+
+            Spacer(minLength: 10)
+
+            workspacePicker(chat)
+                .frame(maxWidth: 250)
+
+            Button {
+                Task {
+                    await store.pickLocalFolder(bindChat: chat)
+                }
+            } label: {
+                Label("引入", systemImage: "folder.badge.plus")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+
+            Menu {
+                Button("重命名…") {
+                    store.renameChatTarget = chat
+                }
+                Button("绑定 / 切换工作区…") {
+                    store.workspaceModalChat = chat
+                }
+                Button("引入新文件夹…") {
+                    Task {
+                        await store.pickLocalFolder(bindChat: chat)
+                    }
+                }
+                Divider()
+                Button("删除", role: .destructive) {
+                    Task {
+                        await store.deleteChat(chat)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(StarryTheme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(StarryTheme.border))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+            }
+            .menuStyle(.borderlessButton)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(StarryTheme.card)
+    }
+
+    private func workspacePicker(_ chat: MasterChat) -> some View {
+        let selection = Binding<String>(
+            get: { chat.workspacePath },
+            set: { path in
+                Task {
+                    await store.bindChatWorkspace(chat, path: path)
+                }
+            }
+        )
+
+        return Picker("工作区", selection: selection) {
+            Text("工作区根目录")
+                .tag("")
+            if !store.workspaces.isEmpty {
+                Section("已引入本地工作区") {
+                    ForEach(store.workspaces) { workspace in
+                        Text(workspace.name)
+                            .tag(workspace.path)
+                    }
+                }
+            }
+            if !store.desktopDirs.isEmpty {
+                Section("桌面项目目录") {
+                    ForEach(store.desktopDirs) { directory in
+                        Text(directory.name)
+                            .tag(directory.path)
+                    }
+                }
+            }
+        }
+        .pickerStyle(.menu)
+        .controlSize(.small)
+    }
+
+    private var emptyChatState: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(StarryTheme.accent)
+            VStack(spacing: 6) {
+                Text("从一个新对话开始")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                Text("选择一个 CLI 脑，或者先引入一个本地工作区。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StarryTheme.textSecondary)
+            }
+            HStack(spacing: 8) {
+                quickStartButton("Antigravity CLI (agy)", brain: "agy")
+                quickStartButton("Codex CLI", brain: "codex")
+                quickStartButton("Gemini CLI", brain: "gemini")
+            }
+            Button {
+                Task {
+                    await store.pickLocalFolder()
+                }
+            } label: {
+                Label("引入本地文件夹…", systemImage: "folder.badge.plus")
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(StarryTheme.bg)
+    }
+
+    private func quickStartButton(_ title: String, brain: String) -> some View {
+        Button {
+            Task {
+                _ = await store.createChat(
+                    brain: brain,
+                    title: "新对话",
+                    workspacePath: store.selectedWorkspace.isEmpty ? nil : store.selectedWorkspace
+                )
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func messageList(_ chat: MasterChat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(chat.messages) { message in
+                        messageBubble(message)
+                            .id(message.id)
+                    }
+
+                    if store.thinkingChatIds.contains(chat.id) {
+                        thinkingCard
+                            .id("thinking-\(chat.id)")
+                    }
+                }
+                .padding(20)
+            }
+            .scrollContentBackground(.hidden)
+            .onAppear {
+                scrollToLatest(chat, proxy: proxy, animated: false)
+            }
+            .onChange(of: chat.messages.count) { _, _ in
+                scrollToLatest(chat, proxy: proxy, animated: true)
+            }
+            .onChange(of: store.thinkingChatIds.contains(chat.id)) { _, _ in
+                scrollToLatest(chat, proxy: proxy, animated: true)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func scrollToLatest(_ chat: MasterChat, proxy: ScrollViewProxy, animated: Bool) {
+        guard let lastID = chat.messages.last?.id ?? (store.thinkingChatIds.contains(chat.id) ? "thinking-\(chat.id)" : nil) else {
+            return
+        }
+        if animated {
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo(lastID, anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo(lastID, anchor: .bottom)
+        }
+    }
+
+    private func messageBubble(_ message: ChatMessage) -> some View {
+        let isUser = message.role.lowercased() == "user"
+        return HStack {
+            if isUser {
+                Spacer(minLength: 80)
+            }
+            VStack(alignment: isUser ? .trailing : .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(message.role.isEmpty ? "assistant" : message.role)
+                    Text(formatEpoch(message.createdAt))
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(StarryTheme.textMuted)
+
+                Text(message.content)
+                    .font(.system(size: 13))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background(isUser ? StarryTheme.accentSoft : StarryTheme.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(isUser ? StarryTheme.accent.opacity(0.2) : StarryTheme.border)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            if !isUser {
+                Spacer(minLength: 80)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
+    private var thinkingCard: some View {
+        HStack(spacing: 9) {
+            ProgressView()
+                .controlSize(.small)
+            Text("正在等待 CLI 回复…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(StarryTheme.textSecondary)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(StarryTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.border))
+    }
+
+    private func composer(_ chat: MasterChat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !chat.workspacePath.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "folder.fill")
+                    Text("工作区 · \(workspaceLabel(chat.workspacePath))")
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(StarryTheme.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(StarryTheme.sidebarBg)
+                .clipShape(Capsule())
+            }
+
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("输入消息，按回车发送…", text: $draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(StarryTheme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.borderStrong))
+                    .onSubmit {
+                        send(chat)
+                    }
+
+                Button {
+                    send(chat)
+                } label: {
+                    Text("发送")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 54, height: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.accent)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(14)
+        .background(StarryTheme.card)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(StarryTheme.border)
+                .frame(height: 1)
+        }
+    }
+
+    private func send(_ chat: MasterChat) {
+        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else {
+            return
+        }
+        draft = ""
+        Task {
+            await store.sendChatMessage(
+                chatId: chat.id,
+                content: content,
+                subdir: chat.workspacePath
+            )
+        }
+    }
+}
