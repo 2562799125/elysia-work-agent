@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 import subprocess
+import shutil
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -1692,12 +1693,61 @@ def _tailscale_target_ok(value: str) -> bool:
     return any(addr in ipaddress.ip_network(net) for net in networks) or (addr.version == 6 and (addr.is_loopback or addr.is_private))
 
 def _cached_tailscale_ip() -> str:
+    ts = _find_tailscale_cli()
+    if not ts:
+        return ""
     try:
-        result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=1, check=False)
+        result = subprocess.run([ts, "ip", "-4"], capture_output=True, text=True, timeout=1, check=False, shell=False)
         value = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
         return value if _tailscale_target_ok(value) and "." in value else ""
     except (OSError, subprocess.SubprocessError):
         return ""
+
+def _find_tailscale_cli() -> str:
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    candidate = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    return candidate if os.path.exists(candidate) and os.access(candidate, os.X_OK) else ""
+
+def _tailscale_status_map() -> dict[str, dict[str, Any]]:
+    ts = _find_tailscale_cli()
+    if not ts: return {}
+    try:
+        result = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=2, check=False, shell=False)
+        data = json.loads(result.stdout or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError): return {}
+    peers = data.get("Peer", {}) if isinstance(data, dict) else {}
+    out = {}
+    for p in peers.values() if isinstance(peers, dict) else []:
+        if not isinstance(p, dict): continue
+        ips = p.get("TailscaleIPs") or []
+        ip = next((str(x) for x in ips if "." in str(x) and _tailscale_target_ok(str(x)) and ipaddress.ip_address(str(x)) in ipaddress.ip_network("100.64.0.0/10")), "")
+        if ip:
+            out[ip] = {"online": bool(p.get("Online")), "relay": str(p.get("Relay") or ""), "cur_addr": str(p.get("CurAddr") or ""), "direct": bool(p.get("CurAddr")), "last_seen": str(p.get("LastSeen") or ""), "os": str(p.get("OS") or ""), "host_name": str(p.get("HostName") or "")}
+    return out
+
+def _tailscale_ping(ip: str) -> dict[str, Any]:
+    fallback = {"latency_ms": None, "route": "", "direct": None}
+    try:
+        if ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10"): return fallback
+    except ValueError: return fallback
+    ts = _find_tailscale_cli()
+    if not ts: return fallback
+    try:
+        r = subprocess.run([ts, "ping", "--c", "1", "--timeout", "2s", ip], capture_output=True, text=True, timeout=3.5, check=False, shell=False)
+        text = (r.stdout or "") + "\n" + (r.stderr or "")
+        m = re.search(r"via DERP\(([^)]+)\)\s+in\s+([0-9.]+)\s*ms", text)
+        if m: return {"latency_ms": round(float(m.group(2))), "route": f"DERP({m.group(1)})", "direct": False}
+        m = re.search(r"via ([0-9a-fA-F:.]+):\d+\s+in\s+([0-9.]+)\s*ms", text)
+        if m: return {"latency_ms": round(float(m.group(2))), "route": "direct", "direct": True}
+    except (OSError, subprocess.SubprocessError, ValueError): pass
+    return fallback
+
+def _rustdesk_running() -> bool:
+    if sys.platform != "darwin": return False
+    try: return subprocess.run(["pgrep", "-x", "RustDesk"], shell=False, timeout=1, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError): return False
 
 
 @app.post("/api/local/open-app", dependencies=[Depends(require_token)])
@@ -1742,14 +1792,22 @@ async def local_open_rustdesk(payload: dict[str, Any], request: Request) -> dict
 
 @app.get("/api/remote/info", dependencies=[Depends(require_token)])
 async def remote_info() -> dict[str, Any]:
-    peers = {}
+    mac_ip = _cached_tailscale_ip()
+    tsmap = _tailscale_status_map(); peers = {}
     for slot in state.slots.values():
-        if slot.get("status") == "offline":
-            continue
         public = state.public_slot(slot)
-        key = (public.get("host_name") or public.get("hostname") or public.get("slot_id"), public.get("tailscale_ip", ""))
-        peers[key] = {"slot_id": public.get("slot_id"), "host_name": key[0], "tailscale_ip": key[1], "online": True}
-    return {"rustdesk_installed": sys.platform == "darwin" and Path("/Applications/RustDesk.app").is_dir(), "mac_tailscale_ip": _cached_tailscale_ip(), "dashboard_port": int(os.getenv("PORT", "8000")), "peers": list(peers.values())}
+        sid = str(public.get("slot_id") or slot.get("slot_id") or ""); host = str(public.get("host_name") or public.get("hostname") or sid); ip = str(public.get("tailscale_ip") or "")
+        valid = False
+        try: valid = ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10")
+        except ValueError: pass
+        if not valid and not re.search(r"win|windows", f"{sid} {host}", re.I): continue
+        ts = tsmap.get(ip, {}); status = str(slot.get("status") or "offline"); worker_status = status if status in {"idle","busy","offline"} else ("offline" if status != "online" else "idle")
+        key = ip or host
+        peers[key] = {"slot_id": sid, "host_name": host, "tailscale_ip": ip, "online": bool(status != "offline" or ts.get("online")), "worker_status": worker_status, "tailscale_online": ts.get("online") if ip in tsmap else None, "relay": str(ts.get("relay") or ""), "direct": ts.get("direct"), "last_seen": str(ts.get("last_seen") or "")}
+    for ip, ts in tsmap.items():
+        if ip == mac_ip or ip in peers: continue
+        peers[ip] = {"slot_id":"", "host_name":ts.get("host_name") or ip, "tailscale_ip":ip, "online":bool(ts.get("online")), "worker_status":"none", "tailscale_online":bool(ts.get("online")), "relay":str(ts.get("relay") or ""), "direct":ts.get("direct"), "last_seen":str(ts.get("last_seen") or "")}
+    return {"rustdesk_installed": sys.platform == "darwin" and Path("/Applications/RustDesk.app").is_dir(), "local_rustdesk_running": _rustdesk_running(), "mac_tailscale_ip": mac_ip, "dashboard_port": int(os.getenv("PORT", "8000")), "peers": list(peers.values())}
 
 @app.get("/api/remote/probe", dependencies=[Depends(require_token)])
 async def remote_probe(host: str, port: int = 21118) -> dict[str, Any]:
@@ -1760,15 +1818,18 @@ async def remote_probe(host: str, port: int = 21118) -> dict[str, Any]:
     allowed = addr.is_loopback or addr.is_private or addr in ipaddress.ip_network("100.64.0.0/10")
     if port != 21118 or not allowed:
         raise HTTPException(400, "仅允许探测 RustDesk 21118 私有地址")
-    reachable = False
+    reachable = False; tcp_ms = None; started = time.perf_counter()
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=1.5)
         writer.close()
         await writer.wait_closed()
         reachable = True
+        tcp_ms = round((time.perf_counter() - started) * 1000)
     except (OSError, asyncio.TimeoutError):
         pass
-    return {"host": host, "port": port, "reachable": reachable}
+    extra = {"latency_ms": None, "route": "", "direct": None}
+    if addr in ipaddress.ip_network("100.64.0.0/10"): extra = await asyncio.to_thread(_tailscale_ping, host)
+    return {"host": host, "port": port, "reachable": reachable, "tcp_ms": tcp_ms, **extra}
 
 
 def _codex_tool_data(reply: dict[str, Any]) -> dict[str, Any]:
