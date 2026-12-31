@@ -18,7 +18,8 @@ private final class JSONDictBox: @unchecked Sendable {
     @Published var connectionState: ConnectionState = .connecting
     @Published var backendManaged: Bool = false
     @Published var lastError: String = ""
-    @Published var selectedTab: WorkbenchTab = .chat
+    @Published var selectedTab: WorkbenchTab = .cliDirect
+    @Published var cliSubMode: CliSubMode = .chat
     @Published var slots: [AgentSlot] = []
     @Published var bindings: [NodeBinding] = []
     @Published var defaultPlanner: String = ""
@@ -170,6 +171,12 @@ private final class JSONDictBox: @unchecked Sendable {
 
     func binding(for slotId: String) -> NodeBinding? {
         bindings.first { $0.slotId == slotId }
+    }
+
+    func openTerminal(for slotId: String) {
+        selectedSlotId = slotId
+        selectedTab = .cliDirect
+        cliSubMode = .terminal
     }
 
     // MARK: - Backend lifecycle
@@ -793,6 +800,9 @@ private final class JSONDictBox: @unchecked Sendable {
     func selectChat(_ chat: MasterChat) {
         selectedChatId = chat.id
         selectedChat = chatCache[chat.id] ?? chat
+        if !chat.workspacePath.isEmpty {
+            selectedWorkspace = chat.workspacePath
+        }
         chatLoadGeneration += 1
         let gen = chatLoadGeneration
         let id = chat.id
@@ -814,6 +824,9 @@ private final class JSONDictBox: @unchecked Sendable {
                 || selectedChatId == nil {
                 selectedChatId = chat.id
                 selectedChat = chat
+                if !chat.workspacePath.isEmpty {
+                    selectedWorkspace = chat.workspacePath
+                }
             }
         } catch {
             presentError(error, fallback: "加载聊天失败")
@@ -900,6 +913,9 @@ private final class JSONDictBox: @unchecked Sendable {
                 method: "PATCH",
                 body: ["workspace_path": path]
             )
+            if !path.isEmpty {
+                selectedWorkspace = path
+            }
             if let dictionary = response["chat"] as? [String: Any], let updated = MasterChat(json: dictionary) {
                 chatCache[updated.id] = updated
                 upsertChat(updated)

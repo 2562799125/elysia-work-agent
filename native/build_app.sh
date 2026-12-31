@@ -150,9 +150,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0-test.1</string>
+    <string>1.01</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
@@ -178,5 +178,5 @@ codesign --force --deep --sign - "$OUT_APP"
 codesign --verify --deep --strict "$OUT_APP"
 
 printf 'Built %s\n' "$OUT_APP"
-printf 'Version: %s / %s\n' '测试 v1' '1.0.0-test.1'
+printf 'Version: %s / %s\n' 'v1.01' '1.01 (build 2)'
 printf 'Repository root: %s\n' "$REPO_ROOT"

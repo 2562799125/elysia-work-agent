@@ -266,6 +266,7 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .frame(maxWidth: 560)
 
                 if let slot = store.slot(for: store.selectedSlotId) {
@@ -306,12 +307,10 @@ struct ContentView: View {
 
             Group {
                 switch store.selectedTab {
-                case .chat:
+                case .cliDirect:
                     ChatView(store: store)
                 case .duo:
                     DuoView(store: store)
-                case .cli:
-                    PtyTerminalView(store: store)
                 case .remote:
                     RemoteDesktopView(store: store)
                 }
@@ -436,8 +435,7 @@ struct AgentRowView: View {
                 }
             }
             Button("打开 CLI 终端") {
-                store.selectedSlotId = slot.slotId
-                store.selectedTab = .cli
+                store.openTerminal(for: slot.slotId)
             }
             if !slotPrimaryApp(slot).isEmpty {
                 Button("打开桌面软件") {

@@ -72,7 +72,7 @@ struct DuoView: View {
                 .background(StarryTheme.card)
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(StarryTheme.border))
             } else {
-                Text("选择源端后，可以把消息转发到对应 CLI。")
+                Text("选择发起端桌面端后，可查看其状态/日志，并通过 MCP 或节点通道协同派发给右侧执行端集合。")
                     .font(.system(size: 11))
                     .foregroundStyle(StarryTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -309,8 +309,7 @@ struct DuoView: View {
                 .buttonStyle(.bordered)
 
                 Button("进终端") {
-                    store.selectedSlotId = slot.slotId
-                    store.selectedTab = .cli
+                    store.openTerminal(for: slot.slotId)
                 }
                 .font(.system(size: 10, weight: .medium))
                 .buttonStyle(.bordered)
@@ -358,6 +357,7 @@ struct DuoView: View {
 struct PtyTerminalView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var subdir = ""
+    @State private var lastSyncedWorkspace = ""
     @State private var useWorktree = false
     @State private var command = ""
 
@@ -374,6 +374,15 @@ struct PtyTerminalView: View {
         }
         .padding(14)
         .background(StarryTheme.bg)
+        .onAppear {
+            syncSubdir()
+        }
+        .onChange(of: store.selectedChat?.workspacePath ?? "") { _, _ in
+            syncSubdir()
+        }
+        .onChange(of: store.selectedWorkspace) { _, _ in
+            syncSubdir()
+        }
     }
 
     private var terminalSlotList: some View {
@@ -604,6 +613,21 @@ struct PtyTerminalView: View {
         Task {
             await store.sendPtyInput(slotId: slot.slotId, data: value, appendNewline: true)
         }
+    }
+
+    private var activeWorkspacePath: String {
+        if !store.selectedWorkspace.isEmpty {
+            return store.selectedWorkspace
+        }
+        return store.selectedChat?.workspacePath ?? ""
+    }
+
+    private func syncSubdir() {
+        let workspace = activeWorkspacePath
+        if subdir.isEmpty || subdir == lastSyncedWorkspace {
+            subdir = workspace
+        }
+        lastSyncedWorkspace = workspace
     }
 
     private func terminalSlotColor(_ slot: AgentSlot) -> Color {

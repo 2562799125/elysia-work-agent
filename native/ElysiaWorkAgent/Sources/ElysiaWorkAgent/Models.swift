@@ -6,19 +6,18 @@ import SwiftUI
 enum AppInfo {
     static let displayName = "elysia work agent"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "1.0.0-test.1"
-    static let build = "1"
-    static let tag = "测试 v1"
-    static let versionBadge = "测试 v1 · 1.0.0-test.1"
+    static let shortVersion = "1.01"
+    static let build = "2"
+    static let tag = "v1.01"
+    static let versionBadge = "v1.01"
     static let versionLabel = versionBadge
 }
 
 // MARK: - Navigation and connection state
 
 enum WorkbenchTab: String, CaseIterable, Identifiable {
-    case chat
+    case cliDirect
     case duo
-    case cli
     case remote
 
     var id: String {
@@ -27,12 +26,10 @@ enum WorkbenchTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .chat:
-            return "总控对话"
+        case .cliDirect:
+            return "CLI 直控"
         case .duo:
             return "双端交流"
-        case .cli:
-            return "CLI 终端"
         case .remote:
             return "远程桌面"
         }
@@ -40,14 +37,37 @@ enum WorkbenchTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .chat:
-            return "bubble.left.and.bubble.right"
+        case .cliDirect:
+            return "terminal"
         case .duo:
             return "arrow.left.arrow.right"
-        case .cli:
-            return "terminal"
         case .remote:
             return "desktopcomputer"
+        }
+    }
+}
+
+enum CliSubMode: String, CaseIterable, Identifiable {
+    case chat
+    case terminal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chat:
+            return "对话"
+        case .terminal:
+            return "终端"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .chat:
+            return "bubble.left.and.bubble.right"
+        case .terminal:
+            return "terminal"
         }
     }
 }

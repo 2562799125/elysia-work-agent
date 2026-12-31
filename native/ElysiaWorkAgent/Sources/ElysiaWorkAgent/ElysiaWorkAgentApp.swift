@@ -84,7 +84,7 @@ private struct MenuBarExtraContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("elysia work agent · 测试 v1")
+            Text("\(AppInfo.displayName) · \(AppInfo.tag)")
                 .font(.system(size: 12, weight: .semibold))
             Label(store.connectionState.rawValue, systemImage: connectionIcon)
                 .font(.system(size: 11))

@@ -184,8 +184,7 @@ struct SlotDetailSheet: View {
                 }
                 .buttonStyle(.bordered)
                 Button("打开 CLI 终端") {
-                    store.selectedSlotId = slot.slotId
-                    store.selectedTab = .cli
+                    store.openTerminal(for: slot.slotId)
                     dismiss()
                 }
                 .buttonStyle(.bordered)
@@ -622,16 +621,18 @@ struct CommandPaletteSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     Section("工作台") {
-                        paletteButton("总控对话", icon: "bubble.left.and.bubble.right", match: "chat") {
-                            store.selectedTab = .chat
+                        paletteButton("CLI 直控（对话）", icon: "bubble.left.and.bubble.right", match: "chat") {
+                            store.selectedTab = .cliDirect
+                            store.cliSubMode = .chat
                             close()
                         }
                         paletteButton("双端交流", icon: "arrow.left.arrow.right", match: "duo") {
                             store.selectedTab = .duo
                             close()
                         }
-                        paletteButton("CLI 终端", icon: "terminal", match: "cli") {
-                            store.selectedTab = .cli
+                        paletteButton("CLI 直控（终端 PTY）", icon: "terminal", match: "cli") {
+                            store.selectedTab = .cliDirect
+                            store.cliSubMode = .terminal
                             close()
                         }
                         paletteButton("远程桌面", icon: "desktopcomputer", match: "remote") {
@@ -791,13 +792,15 @@ struct CommandPaletteSheet: View {
             return
         }
         if normalizedQuery.contains("终端") || normalizedQuery == "cli" {
-            store.selectedTab = .cli
+            store.selectedTab = .cliDirect
+            store.cliSubMode = .terminal
         } else if normalizedQuery.contains("远程") || normalizedQuery == "remote" {
             store.selectedTab = .remote
         } else if normalizedQuery.contains("双端") || normalizedQuery == "duo" {
             store.selectedTab = .duo
         } else {
-            store.selectedTab = .chat
+            store.selectedTab = .cliDirect
+            store.cliSubMode = .chat
         }
         close()
     }

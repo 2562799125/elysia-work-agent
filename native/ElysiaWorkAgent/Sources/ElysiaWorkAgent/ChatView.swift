@@ -161,6 +161,63 @@ struct ChatView: View {
 
     @ViewBuilder
     private var chatPane: some View {
+        VStack(spacing: 0) {
+            cliModeStrip
+            Divider()
+                .overlay(StarryTheme.border)
+
+            Group {
+                switch store.cliSubMode {
+                case .chat:
+                    chatWorkspace
+                case .terminal:
+                    PtyTerminalView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(StarryTheme.bg)
+    }
+
+    private var cliModeStrip: some View {
+        HStack(spacing: 10) {
+            Label("CLI 直控", systemImage: WorkbenchTab.cliDirect.icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(StarryTheme.textSecondary)
+
+            Spacer(minLength: 8)
+
+            if store.cliSubMode == .terminal, !activeWorkspacePath.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "folder.fill")
+                    Text(workspaceLabel(activeWorkspacePath))
+                        .lineLimit(1)
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(StarryTheme.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(StarryTheme.sidebarBg)
+                .clipShape(Capsule())
+            }
+
+            Picker("模式", selection: $store.cliSubMode) {
+                ForEach(CliSubMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.icon)
+                        .tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 168)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(StarryTheme.card)
+    }
+
+    @ViewBuilder
+    private var chatWorkspace: some View {
         if let chat = store.selectedChat {
             VStack(spacing: 0) {
                 chatToolbar(chat)
@@ -169,10 +226,16 @@ struct ChatView: View {
                 messageList(chat)
                 composer(chat)
             }
-            .background(StarryTheme.bg)
         } else {
             emptyChatState
         }
+    }
+
+    private var activeWorkspacePath: String {
+        if !store.selectedWorkspace.isEmpty {
+            return store.selectedWorkspace
+        }
+        return store.selectedChat?.workspacePath ?? ""
     }
 
     private func chatToolbar(_ chat: MasterChat) -> some View {
