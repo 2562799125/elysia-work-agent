@@ -184,6 +184,8 @@ class Database:
             chat_columns = {row[1] for row in conn.execute("PRAGMA table_info(master_chats)")}
             if "workspace_path" not in chat_columns:
                 conn.execute("ALTER TABLE master_chats ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
+            if "permission_mode" not in chat_columns:
+                conn.execute("ALTER TABLE master_chats ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'review'")
             pipeline_columns = {row[1] for row in conn.execute("PRAGMA table_info(pipelines)").fetchall()}
             if "model" not in pipeline_columns:
                 conn.execute("ALTER TABLE pipelines ADD COLUMN model TEXT NOT NULL DEFAULT ''")
@@ -451,14 +453,20 @@ class Database:
                          (workspace_path, time.time(), chat_id))
         return self.get_master_chat(chat_id)
 
+    def update_master_chat_permission_mode(self, chat_id: str, permission_mode: str) -> Optional[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE master_chats SET permission_mode=?,updated_at=? WHERE chat_id=?",
+                         (permission_mode, time.time(), chat_id))
+        return self.get_master_chat(chat_id)
+
     # ----- Unified master chat persistence -----
-    def create_master_chat(self, brain: str, title: str | None = None, chat_id: str | None = None, workspace_path: str = "") -> dict[str, Any]:
+    def create_master_chat(self, brain: str, title: str | None = None, chat_id: str | None = None, workspace_path: str = "", permission_mode: str = "review") -> dict[str, Any]:
         chat_id = chat_id or uuid.uuid4().hex
         now = time.time()
         title = str(title or "新对话").strip() or "新对话"
         with self._lock, self._connect() as conn:
-            conn.execute("INSERT INTO master_chats(chat_id,title,brain,external_session_id,created_at,updated_at,workspace_path) VALUES(?,?,?,?,?,?,?)",
-                         (chat_id, title, str(brain), "", now, now, workspace_path))
+            conn.execute("INSERT INTO master_chats(chat_id,title,brain,external_session_id,created_at,updated_at,workspace_path,permission_mode) VALUES(?,?,?,?,?,?,?,?)",
+                         (chat_id, title, str(brain), "", now, now, workspace_path, permission_mode))
         return self.get_master_chat(chat_id, include_messages=False)
 
     def list_master_chats(self, limit: int = 200) -> list[dict[str, Any]]:

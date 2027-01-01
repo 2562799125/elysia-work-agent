@@ -104,6 +104,34 @@ DB_PATH = str(_db_path.resolve())
 API_KEYS = [x.strip() for x in os.getenv("API_KEYS", os.getenv("DEEPSEEK_KEYS", "")).split(",") if x.strip()]
 API_BASE_URL = os.getenv("API_BASE_URL", os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")).rstrip("/")
 ALLOWED_CHAT_BRAINS = {"codex", "gemini", "antigravity", "agy"}
+ALLOWED_PERMISSION_MODES = {"review", "auto", "turbo"}
+
+
+def _validated_permission_mode(value: Any) -> str:
+    if value is None or str(value).strip() == "":
+        return "review"
+    mode = str(value).strip().lower()
+    if mode not in ALLOWED_PERMISSION_MODES:
+        raise HTTPException(400, "permission_mode must be one of review, auto, turbo")
+    return mode
+
+
+def _build_cli_args(cli_bin: str, brain: str, prompt: str, permission_mode: str = "review") -> list[str]:
+    mode = _validated_permission_mode(permission_mode)
+    if brain == "codex":
+        if mode == "review":
+            return [cli_bin, "exec", "-s", "read-only", prompt]
+        if mode == "auto":
+            return [cli_bin, "exec", "-s", "workspace-write", prompt]
+        return [cli_bin, "exec", "--dangerously-bypass-approvals-and-sandbox", prompt]
+    if brain == "agy":
+        args = [cli_bin, "-p", prompt, "--mode", "auto" if mode != "review" else "plan"]
+        if mode == "turbo":
+            args.append("--dangerously-skip-permissions")
+        return args + ["--output-format", "text", "--print-timeout", "120s"]
+    if brain == "gemini":
+        return [cli_bin, "-p", prompt]
+    raise ValueError(f"unsupported brain: {brain}")
 
 
 # MCP client configuration is deliberately kept separate from the public API
@@ -1357,7 +1385,8 @@ async def create_master_chat(payload: dict[str, Any]) -> dict[str, Any]:
     if brain not in ALLOWED_CHAT_BRAINS:
         raise HTTPException(400, "brain must be one of codex, gemini, agy, antigravity")
     workspace_path = _validated_chat_workspace(payload.get("workspace_path", ""))
-    return {"chat": state.db.create_master_chat(brain, payload.get("title"), workspace_path=workspace_path)}
+    permission_mode = _validated_permission_mode(payload.get("permission_mode"))
+    return {"chat": state.db.create_master_chat(brain, payload.get("title"), workspace_path=workspace_path, permission_mode=permission_mode)}
 
 
 @app.get("/api/chats/pending", dependencies=[Depends(require_token)])
@@ -1372,18 +1401,21 @@ async def get_master_chat(chat_id: str) -> dict[str, Any]:
 
 @app.patch("/api/chats/{chat_id}", dependencies=[Depends(require_token)])
 async def rename_master_chat(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
-    if not {"title", "workspace_path"}.intersection(payload):
-        raise HTTPException(400, "title or workspace_path is required")
+    if not {"title", "workspace_path", "permission_mode"}.intersection(payload):
+        raise HTTPException(400, "title, workspace_path or permission_mode is required")
     title = str(payload.get("title") or "").strip()
     if "title" in payload and not title:
         raise HTTPException(400, "title is required")
     workspace_path = _validated_chat_workspace(payload["workspace_path"]) if "workspace_path" in payload else None
+    permission_mode = _validated_permission_mode(payload["permission_mode"]) if "permission_mode" in payload else None
     chat = _chat_or_404(chat_id)
     if "title" in payload:
         chat = state.db.rename_master_chat(chat_id, title)
     if workspace_path is not None:
         chat = state.db.update_master_chat_workspace(chat_id, workspace_path)
-    event = "master_chat_updated" if "workspace_path" in payload else "master_chat_renamed"
+    if permission_mode is not None:
+        chat = state.db.update_master_chat_permission_mode(chat_id, permission_mode)
+    event = "master_chat_updated" if {"workspace_path", "permission_mode"}.intersection(payload) else "master_chat_renamed"
     state.db.audit(event, task_id=chat_id, detail=json.dumps(payload, ensure_ascii=False), operator=request.headers.get("X-Operator", "operator"))
     return {"chat": chat}
 
@@ -1403,7 +1435,7 @@ async def _push_chat_message(chat_id: str, role: str, content: str, brain: str) 
     return msg
 
 
-async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: str | None = None) -> None:
+async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: str | None = None, permission_mode: str = "review") -> None:
     reply_text = ""
     role = "assistant"
     try:
@@ -1427,8 +1459,9 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: st
                 codex_bin = shutil.which("codex")
                 if not codex_bin:
                     raise RuntimeError("未检测到本机 codex CLI，且 codex-pc MCP 暂不可用")
+                cli_args = _build_cli_args(codex_bin, brain, prompt, permission_mode)
                 proc = await asyncio.create_subprocess_exec(
-                    codex_bin, "exec", "-s", "read-only", prompt,
+                    *cli_args,
                     cwd=cwd,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
@@ -1442,9 +1475,9 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: st
             agy_bin = _find_cli("agy")
             if not agy_bin:
                 raise RuntimeError("未检测到本机 agy CLI")
+            cli_args = _build_cli_args(agy_bin, brain, prompt, permission_mode)
             proc = await asyncio.create_subprocess_exec(
-                agy_bin, "-p", prompt, "--mode", "plan", "--output-format", "text",
-                "--print-timeout", "120s",
+                *cli_args,
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
@@ -1457,8 +1490,9 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: st
             gemini_bin = shutil.which("gemini")
             if not gemini_bin:
                 raise RuntimeError("未检测到本机 gemini CLI")
+            cli_args = _build_cli_args(gemini_bin, brain, prompt, permission_mode)
             proc = await asyncio.create_subprocess_exec(
-                gemini_bin, "-p", prompt,
+                *cli_args,
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
@@ -1471,12 +1505,23 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: st
         await _push_chat_message(chat_id, role, reply_text[:12000], brain)
 
 
+async def _invoke_auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: str | None, permission_mode: str) -> None:
+    """Invoke the reply hook while tolerating legacy test/integration callables."""
+    try:
+        await _auto_reply_master_chat(chat_id, brain, prompt, cwd=cwd, permission_mode=permission_mode)
+    except TypeError as exc:
+        if "permission_mode" not in str(exc):
+            raise
+        await _auto_reply_master_chat(chat_id, brain, prompt, cwd=cwd)
+
+
 @app.post("/api/chats/{chat_id}/messages", dependencies=[Depends(require_token)])
 async def post_master_chat_message(chat_id: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
     chat = _chat_or_404(chat_id)
     content = str(payload.get("content") or "").strip()
     if not content:
         raise HTTPException(400, "content is required")
+    permission_mode = _validated_permission_mode(payload.get("permission_mode") if "permission_mode" in payload else chat.get("permission_mode"))
     role = str(payload.get("role") or "user").strip() or "user"
     message = await _push_chat_message(chat_id, role, content, chat["brain"])
     external = payload.get("external_session_id")
@@ -1492,7 +1537,7 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
         response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
     elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini", "agy"}:
         chat_cwd = _resolve_chat_cwd(payload.get("subdir") or chat.get("workspace_path") or None)
-        asyncio.create_task(_auto_reply_master_chat(chat_id, chat["brain"], content, cwd=chat_cwd))
+        asyncio.create_task(_invoke_auto_reply_master_chat(chat_id, chat["brain"], content, chat_cwd, permission_mode))
         response["status"] = "auto_replying"
     return response
 

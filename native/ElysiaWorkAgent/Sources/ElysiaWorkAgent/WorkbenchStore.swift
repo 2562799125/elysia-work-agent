@@ -944,13 +944,37 @@ private final class JSONDictBox: @unchecked Sendable {
         }
     }
 
+    func updateChatPermissionMode(_ chat: MasterChat, mode: ChatPermissionMode) async {
+        do {
+            let response = try await requestJSON(
+                path: "/api/chats/\(pathComponent(chat.id))",
+                method: "PATCH",
+                body: ["permission_mode": mode.rawValue]
+            )
+            if let dictionary = response["chat"] as? [String: Any], let updated = MasterChat(json: dictionary) {
+                chatCache[updated.id] = updated
+                upsertChat(updated)
+                if selectedChat?.id == updated.id {
+                    selectedChat = updated
+                }
+                showToast("已切换权限模式：\(mode.title)")
+            }
+        } catch {
+            presentError(error, fallback: "切换权限模式失败")
+        }
+    }
+
     func sendChatMessage(chatId: String, content: String, subdir: String? = nil) async {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return
         }
         thinkingChatIds.insert(chatId)
-        var body: [String: Any] = ["content": trimmed, "auto_reply": true]
+        var body: [String: Any] = [
+            "content": trimmed,
+            "auto_reply": true,
+            "permission_mode": chatCache[chatId]?.permissionMode ?? selectedChat?.permissionMode ?? "review"
+        ]
         if let subdir {
             body["subdir"] = subdir
         }

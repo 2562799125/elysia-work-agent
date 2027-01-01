@@ -6,6 +6,10 @@ struct ChatView: View {
     @State private var newBrain = "agy"
     @State private var messageListChatID: String?
     @State private var messageListCount = 0
+    @State private var showPermissionPopover = false
+    @State private var showTurboConfirmation = false
+    @State private var turboConfirmationChat: MasterChat?
+    @State private var hoveredPermissionMode: ChatPermissionMode?
 
     var body: some View {
         HSplitView {
@@ -16,6 +20,22 @@ struct ChatView: View {
                 .frame(minWidth: 560)
         }
         .background(StarryTheme.bg)
+        .alert("确认开启「极速」模式？", isPresented: $showTurboConfirmation) {
+            Button("取消", role: .cancel) {
+                turboConfirmationChat = nil
+            }
+            Button("确认开启", role: .destructive) {
+                guard let chat = turboConfirmationChat else {
+                    return
+                }
+                turboConfirmationChat = nil
+                Task {
+                    await store.updateChatPermissionMode(chat, mode: .turbo)
+                }
+            }
+        } message: {
+            Text("本对话将无限制自动放行所有命令（agy 使用 --dangerously-skip-permissions，codex 跳过沙箱审批）。请仅在完全可信的任务下开启。")
+        }
     }
 
     // MARK: - Chat rail
@@ -245,9 +265,20 @@ struct ChatView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(StarryTheme.textPrimary)
                     .lineLimit(1)
-                Text(chat.brainLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(StarryTheme.accent)
+                HStack(spacing: 7) {
+                    Text(chat.brainLabel)
+                        .font(.system(size: 11))
+                        .foregroundStyle(StarryTheme.accent)
+                    if chat.permissionModeEnum == .turbo {
+                        Text("⚠ 极速")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(StarryTheme.rose)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(StarryTheme.roseSoft)
+                            .clipShape(Capsule())
+                    }
+                }
             }
 
             Spacer(minLength: 10)
@@ -492,6 +523,8 @@ struct ChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: 10) {
+                permissionModeButton(chat)
+
                 TextField("输入消息，按回车发送…", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.plain)
@@ -522,6 +555,135 @@ struct ChatView: View {
                 .fill(StarryTheme.border)
                 .frame(height: 1)
         }
+    }
+
+    private func permissionModeButton(_ chat: MasterChat) -> some View {
+        let mode = chat.permissionModeEnum
+        let color = permissionModeColor(mode)
+        let fill = permissionModeFill(mode)
+
+        return Button {
+            showPermissionPopover = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: mode.icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(mode.title)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .frame(height: 36)
+            .background(fill)
+            .overlay(Capsule().stroke(color.opacity(0.3)))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("切换此对话的权限模式")
+        .popover(isPresented: $showPermissionPopover, arrowEdge: .top) {
+            permissionModePopover(chat)
+        }
+    }
+
+    private func permissionModePopover(_ chat: MasterChat) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Text("此对话")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                Image(systemName: "info.circle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(StarryTheme.textMuted)
+                    .help("权限模式仅对当前对话生效，不会修改全局设置。")
+                Spacer(minLength: 0)
+            }
+
+            Text("权限模式仅对当前对话生效，不会修改全局设置。")
+                .font(.system(size: 10))
+                .foregroundStyle(StarryTheme.textMuted)
+
+            VStack(spacing: 4) {
+                ForEach(ChatPermissionMode.allCases) { mode in
+                    permissionModeRow(chat: chat, mode: mode)
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 380)
+        .background(StarryTheme.card)
+    }
+
+    private func permissionModeRow(chat: MasterChat, mode: ChatPermissionMode) -> some View {
+        let isActive = chat.permissionModeEnum == mode
+        let color = permissionModeColor(mode)
+
+        return Button {
+            showPermissionPopover = false
+            if mode == .turbo {
+                guard !isActive else {
+                    return
+                }
+                turboConfirmationChat = chat
+                showTurboConfirmation = true
+            } else if !isActive {
+                Task {
+                    await store.updateChatPermissionMode(chat, mode: mode)
+                }
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: mode.icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 20, height: 20)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(mode.title)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(StarryTheme.textPrimary)
+                        if mode == .turbo {
+                            Text("高风险")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(StarryTheme.rose)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(StarryTheme.roseSoft)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Text(mode.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(StarryTheme.accent)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hoveredPermissionMode == mode ? StarryTheme.accentSoft.opacity(0.7) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering in
+            hoveredPermissionMode = isHovering ? mode : nil
+        }
+    }
+
+    private func permissionModeColor(_ mode: ChatPermissionMode) -> Color {
+        mode == .turbo ? StarryTheme.rose : StarryTheme.accent
+    }
+
+    private func permissionModeFill(_ mode: ChatPermissionMode) -> Color {
+        mode == .turbo ? StarryTheme.roseSoft : StarryTheme.accentSoft
     }
 
     private func send(_ chat: MasterChat) {

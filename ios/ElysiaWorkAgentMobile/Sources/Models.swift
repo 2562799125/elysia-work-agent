@@ -4,11 +4,11 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum MobileAppInfo {
-    static let displayName = "elysia mobile v1.02"
+    static let displayName = "elysia mobile v1.03"
     static let bundleId = "com.elysia.workagent.ios"
-    static let shortVersion = "1.02"
-    static let build = "2"
-    static let versionBadge = "v1.02"
+    static let shortVersion = "1.03"
+    static let build = "3"
+    static let versionBadge = "v1.03"
     static let versionLabel = versionBadge
 }
 
@@ -75,6 +75,51 @@ enum MobileCliSubMode: String, CaseIterable, Identifiable {
         case .terminal:
             return "terminal"
         }
+    }
+}
+
+enum ChatPermissionMode: String, CaseIterable, Identifiable {
+    case review
+    case auto
+    case turbo
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .review:
+            return "请求审查"
+        case .auto:
+            return "自动"
+        case .turbo:
+            return "极速"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .review:
+            return "在沙箱/计划模式运行；执行敏感操作前先询问。"
+        case .auto:
+            return "在工作区范围内自动执行编辑与安全命令。"
+        case .turbo:
+            return "无限制自动放行所有命令（仅限可信任务）。"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .review:
+            return "lock.shield"
+        case .auto:
+            return "shield"
+        case .turbo:
+            return "exclamationmark.shield"
+        }
+    }
+
+    static func from(_ raw: String) -> ChatPermissionMode {
+        ChatPermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? .review
     }
 }
 
@@ -634,6 +679,11 @@ struct MasterChat: Identifiable, Hashable {
     var createdAt: Double?
     var updatedAt: Double?
     var messages: [ChatMessage]
+    var permissionMode: String = "review"
+
+    var permissionModeEnum: ChatPermissionMode {
+        ChatPermissionMode.from(permissionMode)
+    }
 
     var brainLabel: String {
         switch brain.lowercased() {
@@ -657,7 +707,8 @@ struct MasterChat: Identifiable, Hashable {
         messageCount: Int = 0,
         createdAt: Double? = nil,
         updatedAt: Double? = nil,
-        messages: [ChatMessage] = []
+        messages: [ChatMessage] = [],
+        permissionMode: String = "review"
     ) {
         self.id = id
         self.title = title
@@ -668,6 +719,7 @@ struct MasterChat: Identifiable, Hashable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.messages = messages
+        self.permissionMode = permissionMode
     }
 
     init?(json: [String: Any]) {
@@ -686,7 +738,8 @@ struct MasterChat: Identifiable, Hashable {
             messageCount: jsonInt(json, "message_count", "messages_count", default: parsedMessages.count),
             createdAt: jsonTimestamp(json, "created_at"),
             updatedAt: jsonTimestamp(json, "updated_at"),
-            messages: parsedMessages
+            messages: parsedMessages,
+            permissionMode: jsonString(json, "permission_mode", default: "review")
         )
     }
 }

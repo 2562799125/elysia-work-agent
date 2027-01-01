@@ -142,6 +142,9 @@ struct CliDirectView: View {
     @State private var terminalWorktree = false
     @State private var terminalFontSize: CGFloat = 12
     @State private var terminalWrap = true
+    @State private var showPermissionSheet = false
+    @State private var showTurboConfirmation = false
+    @State private var turboConfirmationChat: MasterChat?
 
     private var onlineSlots: [AgentSlot] {
         store.slots.filter(\.isOnline)
@@ -245,6 +248,29 @@ struct CliDirectView: View {
         }
         .sheet(item: $healthSlot) { slot in
             NodeHealthSheet(store: store, slot: slot)
+        }
+        .sheet(isPresented: $showPermissionSheet) {
+            if let chat = activeChat {
+                permissionModeSheet(chat)
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+        }
+        .alert("确认开启「极速」模式？", isPresented: $showTurboConfirmation) {
+            Button("取消", role: .cancel) {
+                turboConfirmationChat = nil
+            }
+            Button("确认开启", role: .destructive) {
+                guard let chat = turboConfirmationChat else {
+                    return
+                }
+                turboConfirmationChat = nil
+                Task {
+                    await store.updateChatPermissionMode(chat, mode: .turbo)
+                }
+            }
+        } message: {
+            Text("本对话将无限制自动放行所有命令（agy 使用 --dangerously-skip-permissions，codex 跳过沙箱审批）。请仅在完全可信的任务下开启。")
         }
         .onAppear {
             if store.selectedSlotId.isEmpty, let slot = onlineSlots.first ?? store.slots.first {
@@ -493,6 +519,8 @@ struct CliDirectView: View {
 
     private func chatComposer(_ chat: MasterChat) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
+            permissionModeButton(chat)
+
             TextField("输入消息…", text: $chatDraft, axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.plain)
@@ -529,6 +557,127 @@ struct CliDirectView: View {
             }
             .offset(x: -48, y: -28)
         }
+    }
+
+    private func permissionModeButton(_ chat: MasterChat) -> some View {
+        let mode = chat.permissionModeEnum
+        let color = permissionModeColor(mode)
+        let fill = permissionModeFill(mode)
+
+        return Button {
+            dismissMobileKeyboard()
+            showPermissionSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: mode.icon)
+                    .font(.caption2.weight(.bold))
+                Text(mode.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .frame(height: 42)
+            .background(fill, in: Capsule())
+            .overlay(Capsule().stroke(color.opacity(0.3), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("权限模式：\(mode.title)")
+    }
+
+    private func permissionModeSheet(_ chat: MasterChat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Text("此对话")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(MobileTheme.textPrimary)
+                Image(systemName: "info.circle")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(MobileTheme.textMuted)
+                Spacer(minLength: 0)
+            }
+
+            Text("权限模式仅对当前对话生效，不会修改全局设置。")
+                .font(.caption)
+                .foregroundStyle(MobileTheme.textMuted)
+
+            VStack(spacing: 5) {
+                ForEach(ChatPermissionMode.allCases) { mode in
+                    permissionModeRow(chat: chat, mode: mode)
+                }
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(MobileTheme.bg)
+    }
+
+    private func permissionModeRow(chat: MasterChat, mode: ChatPermissionMode) -> some View {
+        let isActive = chat.permissionModeEnum == mode
+        let color = permissionModeColor(mode)
+
+        return Button {
+            showPermissionSheet = false
+            if mode == .turbo {
+                guard !isActive else {
+                    return
+                }
+                turboConfirmationChat = chat
+                showTurboConfirmation = true
+            } else if !isActive {
+                Task {
+                    await store.updateChatPermissionMode(chat, mode: mode)
+                }
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: mode.icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 22, height: 22)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(mode.title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(MobileTheme.textPrimary)
+                        if mode == .turbo {
+                            Text("高风险")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(MobileTheme.rose)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(MobileTheme.roseSoft, in: Capsule())
+                        }
+                    }
+                    Text(mode.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(MobileTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(MobileTheme.accent)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isActive ? MobileTheme.accentSoft.opacity(0.65) : MobileTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(isActive ? MobileTheme.accent.opacity(0.35) : MobileTheme.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func permissionModeColor(_ mode: ChatPermissionMode) -> Color {
+        mode == .turbo ? MobileTheme.rose : MobileTheme.accent
+    }
+
+    private func permissionModeFill(_ mode: ChatPermissionMode) -> Color {
+        mode == .turbo ? MobileTheme.roseSoft : MobileTheme.accentSoft
     }
 
     private var quickStartButtons: some View {
