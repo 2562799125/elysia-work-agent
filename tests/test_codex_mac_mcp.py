@@ -118,7 +118,8 @@ def test_backend(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_launch(tmp_path, monkeypatch, enabled, capsys):
+@pytest.mark.parametrize("gemini_state", ["cli", "app", "none"])
+def test_launch(tmp_path, monkeypatch, enabled, gemini_state, capsys):
     from unittest.mock import Mock
     token = secrets.token_hex()
     monkeypatch.setattr(start_local, "ROOT", tmp_path)
@@ -126,6 +127,8 @@ def test_launch(tmp_path, monkeypatch, enabled, capsys):
     monkeypatch.delenv("CODEX_MAC_TOKEN", raising=False)
     monkeypatch.setenv("HUB_TOKEN", "fixture")
     monkeypatch.setenv("LOCAL_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(start_local, "_has_gemini_cli", lambda: gemini_state == "cli")
+    monkeypatch.setattr(start_local, "_has_gemini_app", lambda: gemini_state == "app")
     if enabled:
         (tmp_path / ".env").write_text("CODEX_MAC_TOKEN=" + token)
     popen = Mock(return_value=Mock(poll=lambda: 0, returncode=0))
@@ -135,8 +138,10 @@ def test_launch(tmp_path, monkeypatch, enabled, capsys):
     assert start_local.main() == 0
     commands = [c.args[0] for c in popen.call_args_list]
     assert sum("codex_mac_server.py" in str(cmd) for cmd in commands) == int(enabled)
-    assert [cmd[cmd.index("--slot-id")+1] for cmd in commands if "--slot-id" in cmd] == [
-        "mac-codex", "mac-gemini", "mac-antigravity"]
+    expected_slots = ["mac-codex", "mac-antigravity"]
+    if gemini_state != "none":
+        expected_slots.insert(1, "mac-gemini")
+    assert [cmd[cmd.index("--slot-id")+1] for cmd in commands if "--slot-id" in cmd] == expected_slots
     assert token not in str(commands) + capsys.readouterr().out
 
 

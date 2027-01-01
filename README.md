@@ -44,7 +44,7 @@ python start_local.py
 
 - `mac-codex`，角色 `coder`，默认后端 `cli:codex`（需本机安装并登录 `codex` CLI）
 - `mac-antigravity`，角色 `planner`，默认后端 `cli:agy`（需本机安装并登录 `agy` CLI）
-- `mac-gemini`，角色 `reviewer`，默认后端 `api`
+- `mac-gemini`，角色 `reviewer`，仅在本机真实检测到 Gemini CLI（使用 `cli:gemini`）或 `~/Applications/Gemini.app` / `/Applications/Gemini.app`（使用 `api`）时启动；未检测到时会跳过该节点
 
 如同时在 `.env` 中配置了 `CODEX_MAC_TOKEN`，`start_local.py` 还会启动仅监听 `127.0.0.1:24782` 的只读 `codex-mac` MCP 服务（保留用户 `~/.codex/config.toml` 的模型与 provider 配置，同时通过 `-c mcp_servers={}`、禁用 shell/subagents/web-search 保持只读安全边界）。
 

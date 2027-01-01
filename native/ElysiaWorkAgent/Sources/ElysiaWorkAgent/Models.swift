@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v2.01"
+    static let displayName = "elysia work agent v2.02"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "2.01"
-    static let build = "7"
-    static let tag = "v2.01"
-    static let versionBadge = "v2.01"
+    static let shortVersion = "2.02"
+    static let build = "8"
+    static let tag = "v2.02"
+    static let versionBadge = "v2.02"
     static let versionLabel = versionBadge
 }
 
@@ -369,6 +369,51 @@ struct AgentSlot: Identifiable, Hashable {
 
     var isOnline: Bool {
         status.lowercased() != "offline"
+    }
+
+    var hasTerminalBackend: Bool {
+        guard isOnline else {
+            return false
+        }
+        if ptyShell {
+            return true
+        }
+        if availableBackends.isEmpty {
+            return backend.hasPrefix("cli:")
+        }
+        return availableBackends.contains { $0.id.hasPrefix("cli:") && $0.available }
+    }
+
+    var matchingTerminalBackend: String? {
+        let availableCLI = availableBackends.filter {
+            $0.id.hasPrefix("cli:") && $0.available && $0.installed
+        }
+        let fallbackCLI = availableBackends.first {
+            $0.id.hasPrefix("cli:") && $0.available
+        }
+        let normalizedSlotID = slotId.lowercased()
+        var preferredIDs: [String] = []
+        if backend.lowercased().hasPrefix("cli:") {
+            preferredIDs.append(backend)
+        }
+        if normalizedSlotID == "mac-antigravity" {
+            preferredIDs.append("cli:agy")
+        } else if normalizedSlotID.hasPrefix("mac-") {
+            preferredIDs.append("cli:" + String(normalizedSlotID.dropFirst(4)))
+        }
+        let uniquePreferredIDs = preferredIDs.reduce(into: [String]()) { result, id in
+            if !result.contains(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) {
+                result.append(id)
+            }
+        }
+        if let preferred = availableCLI.first(where: { option in
+            uniquePreferredIDs.contains { preferredID in
+                preferredID.caseInsensitiveCompare(option.id) == .orderedSame
+            }
+        }) {
+            return preferred.id
+        }
+        return fallbackCLI?.id
     }
 
     var label: String {

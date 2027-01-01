@@ -184,11 +184,13 @@ struct SlotDetailSheet: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                Button("打开 CLI 终端") {
-                    store.openTerminal(for: slot.slotId)
-                    dismiss()
+                if slot.hasTerminalBackend {
+                    Button("打开 CLI 终端") {
+                        store.openTerminal(for: slot.slotId)
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
                 if !slot.tailscaleIp.isEmpty {
                     Button("RustDesk 远程画面") {
                         Task {

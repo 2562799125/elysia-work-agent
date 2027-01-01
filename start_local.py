@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,6 +19,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 MASTER_DIR = ROOT / "master"
 WORKER_SCRIPT = ROOT / "worker" / "worker.py"
+
+
+def _has_gemini_cli() -> bool:
+    return bool(shutil.which("gemini"))
+
+
+def _has_gemini_app() -> bool:
+    if sys.platform != "darwin":
+        return False
+    return (
+        Path.home().joinpath("Applications", "Gemini.app").is_dir()
+        or Path(chr(47), "Applications", "Gemini.app").is_dir()
+    )
 
 
 def load_env() -> None:
@@ -68,11 +82,14 @@ def main() -> int:
 
     slots = [
         ("mac-codex", "coder", "cli:codex"),
-        ("mac-antigravity", "planner", "cli:agy"),
-        ("mac-gemini", "reviewer", "api"),
     ]
-    for slot_id in ("mac-codex", "mac-gemini", "mac-antigravity"):
-        role, backend = next((r, b) for sid, r, b in slots if sid == slot_id)
+    has_gemini_cli = _has_gemini_cli()
+    if has_gemini_cli or _has_gemini_app():
+        slots.append(("mac-gemini", "reviewer", "cli:gemini" if has_gemini_cli else "api"))
+    else:
+        print("未检测到 Gemini CLI 或 Gemini.app，跳过 mac-gemini。")
+    slots.append(("mac-antigravity", "planner", "cli:agy"))
+    for slot_id, role, backend in slots:
         slot_env = env.copy()
         slot_env.pop("CODEX_MAC_TOKEN", None)
         slot_env["AGENT_BACKEND"] = backend

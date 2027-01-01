@@ -195,6 +195,10 @@ private final class JSONDictBox: @unchecked Sendable {
     }
 
     func openTerminal(for slotId: String) {
+        guard let slot = slot(for: slotId), slot.hasTerminalBackend else {
+            showToast("该节点未检测到可用的本地终端或 CLI", isError: true)
+            return
+        }
         selectedSlotId = slotId
         selectedTab = .cliDirect
         cliSubMode = .terminal

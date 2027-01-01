@@ -592,8 +592,10 @@ struct AgentRowView: View {
                     }
                 }
             }
-            Button("打开 CLI 终端") {
-                store.openTerminal(for: slot.slotId)
+            if slot.hasTerminalBackend {
+                Button("打开 CLI 终端") {
+                    store.openTerminal(for: slot.slotId)
+                }
             }
             if !slotPrimaryApp(slot).isEmpty {
                 Button("打开桌面软件") {
