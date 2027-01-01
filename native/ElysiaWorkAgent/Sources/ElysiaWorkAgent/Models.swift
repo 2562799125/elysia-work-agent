@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v1.03"
+    static let displayName = "elysia work agent v1.04"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "1.03"
-    static let build = "4"
-    static let tag = "v1.03"
-    static let versionBadge = "v1.03"
+    static let shortVersion = "1.04"
+    static let build = "5"
+    static let tag = "v1.04"
+    static let versionBadge = "v1.04"
     static let versionLabel = versionBadge
 }
 
@@ -1150,5 +1150,74 @@ extension Color {
         let green = Double((hex >> 8) & 0xFF) / 255.0
         let blue = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
+    }
+}
+
+struct CliAccount: Identifiable, Hashable {
+    let id: String
+    let platform: String
+    let label: String
+    let profileDir: String
+    let sharesGuiAccount: Bool
+    let guiAppName: String
+    let isActive: Bool
+    let calls: Int
+    let failures: Int
+    let lastError: String
+    let authOk: Bool
+    let guiRunning: Bool
+    let cliLocked: Bool
+    let canRun: Bool
+    let lockReason: String
+
+    init?(dict: [String: Any]) {
+        guard let id = dict["id"] as? String, !id.isEmpty else { return nil }
+        self.id = id
+        self.platform = (dict["platform"] as? String) ?? "agy"
+        self.label = (dict["label"] as? String) ?? id
+        self.profileDir = (dict["profile_dir"] as? String) ?? ""
+        self.sharesGuiAccount = (dict["shares_gui_account"] as? Bool) ?? true
+        self.guiAppName = (dict["gui_app_name"] as? String) ?? ""
+        self.isActive = (dict["is_active"] as? Bool) ?? false
+        self.calls = (dict["calls"] as? Int) ?? 0
+        self.failures = (dict["failures"] as? Int) ?? 0
+        self.lastError = (dict["last_error"] as? String) ?? ""
+        self.authOk = (dict["auth_ok"] as? Bool) ?? false
+        self.guiRunning = (dict["gui_running"] as? Bool) ?? false
+        self.cliLocked = (dict["cli_locked"] as? Bool) ?? false
+        self.canRun = (dict["can_run"] as? Bool) ?? true
+        self.lockReason = (dict["lock_reason"] as? String) ?? ""
+    }
+
+    var platformTitle: String {
+        switch platform {
+        case "agy": return "Antigravity CLI (agy)"
+        case "codex": return "Codex CLI"
+        case "claude": return "Claude Code CLI"
+        case "gemini": return "Gemini CLI"
+        case "codebuddy": return "WorkBuddy CLI"
+        default: return platform
+        }
+    }
+}
+
+struct ApiProviderItem: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let baseUrl: String
+    let maskedKey: String
+    let defaultModel: String
+    let enabled: Bool
+    let status: String
+
+    init?(dict: [String: Any]) {
+        guard let id = dict["id"] as? String, !id.isEmpty else { return nil }
+        self.id = id
+        self.name = (dict["name"] as? String) ?? id
+        self.baseUrl = (dict["base_url"] as? String) ?? ""
+        self.maskedKey = (dict["masked_key"] as? String) ?? ""
+        self.defaultModel = (dict["default_model"] as? String) ?? ""
+        self.enabled = (dict["enabled"] as? Bool) ?? true
+        self.status = (dict["status"] as? String) ?? "available"
     }
 }

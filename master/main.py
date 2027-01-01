@@ -10,6 +10,7 @@ import secrets
 import json
 import math
 import os
+import shlex
 import sys
 import time
 import uuid
@@ -487,6 +488,7 @@ class HubState:
         self.pending_rpcs: dict[str, asyncio.Future] = {}
         self.dashboard_clients: set[WebSocket] = set()
         self.command_approvals: dict[str, dict[str, Any]] = {}
+        self.active_cli_locks: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self.orchestrator = HubOrchestrator(self.db, self.find_slots, self.dispatch_agent_task, self.broadcast)
 
@@ -1443,15 +1445,18 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: st
             config = _mcp_servers_config().get("codex-pc")
             if config and _mcp_transport(config) == "http":
                 try:
-                    _, session = await _mcp_http_request(
-                        config, "initialize",
-                        {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}},
-                    )
-                    await _mcp_http_request(config, "notifications/initialized", {}, session)
-                    result, _ = await _mcp_http_request(config, "tools/call", {"name": "ask_codex", "arguments": {"question": prompt}}, session)
-                    content_items = ((result or {}).get("result") or {}).get("content") or []
-                    reply_text = "\n".join(str(x.get("text", "")) for x in content_items if isinstance(x, dict)).strip()
-                    reply_text = str(_mcp_redact(reply_text, _mcp_secrets(config)))
+                    async def _call_codex_mcp() -> str:
+                        _, session = await _mcp_http_request(
+                            config, "initialize",
+                            {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "multi-agent-workbench", "version": "1.0.0"}},
+                        )
+                        await _mcp_http_request(config, "notifications/initialized", {}, session)
+                        result, _ = await _mcp_http_request(config, "tools/call", {"name": "ask_codex", "arguments": {"question": prompt}}, session)
+                        content_items = ((result or {}).get("result") or {}).get("content") or []
+                        text = "\n".join(str(x.get("text", "")) for x in content_items if isinstance(x, dict)).strip()
+                        return str(_mcp_redact(text, _mcp_secrets(config)))
+
+                    reply_text = await asyncio.wait_for(_call_codex_mcp(), timeout=15.0)
                 except Exception:
                     reply_text = ""
             if not reply_text:
@@ -1459,45 +1464,93 @@ async def _auto_reply_master_chat(chat_id: str, brain: str, prompt: str, cwd: st
                 codex_bin = shutil.which("codex")
                 if not codex_bin:
                     raise RuntimeError("未检测到本机 codex CLI，且 codex-pc MCP 暂不可用")
+                cli_account = state.db.get_active_cli_account("codex")
+                allowed, lock_reason = _check_cli_account_lock("codex", cli_account)
+                if not allowed:
+                    raise RuntimeError(lock_reason)
                 cli_args = _build_cli_args(codex_bin, brain, prompt, permission_mode)
-                proc = await asyncio.create_subprocess_exec(
-                    *cli_args,
-                    cwd=cwd,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                )
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
-                reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
-                if not reply_text:
-                    reply_text = f"codex exec 已完成（exit={proc.returncode}）"
+                lock_id = _acquire_cli_lock(cli_account, "codex", chat_id)
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        *cli_args,
+                        cwd=cwd,
+                        env=_cli_profile_env(cli_account),
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    )
+                    out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+                    reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
+                    if not reply_text:
+                        reply_text = f"codex exec 已完成（exit={proc.returncode}）"
+                    if cli_account:
+                        state.db.record_cli_account_usage(cli_account["id"], proc.returncode == 0,
+                                                          "" if proc.returncode == 0 else reply_text)
+                except Exception as run_exc:
+                    if cli_account:
+                        state.db.record_cli_account_usage(cli_account["id"], False, str(run_exc))
+                    raise
+                finally:
+                    _release_cli_lock(lock_id)
         elif brain == "agy":
             from worker.agent_runner import _find_cli
 
             agy_bin = _find_cli("agy")
             if not agy_bin:
                 raise RuntimeError("未检测到本机 agy CLI")
+            cli_account = state.db.get_active_cli_account("agy")
+            allowed, lock_reason = _check_cli_account_lock("agy", cli_account)
+            if not allowed:
+                raise RuntimeError(lock_reason)
             cli_args = _build_cli_args(agy_bin, brain, prompt, permission_mode)
-            proc = await asyncio.create_subprocess_exec(
-                *cli_args,
-                cwd=cwd,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
-            reply_text = (out.decode("utf-8", errors="replace").strip()
-                          or err.decode("utf-8", errors="replace").strip()
-                          or f"agy 已完成（exit={proc.returncode}）")
+            lock_id = _acquire_cli_lock(cli_account, "agy", chat_id)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cli_args,
+                    cwd=cwd,
+                    env=_cli_profile_env(cli_account),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+                reply_text = (out.decode("utf-8", errors="replace").strip()
+                              or err.decode("utf-8", errors="replace").strip()
+                              or f"agy 已完成（exit={proc.returncode}）")
+                if cli_account:
+                    state.db.record_cli_account_usage(cli_account["id"], proc.returncode == 0,
+                                                      "" if proc.returncode == 0 else reply_text)
+            except Exception as run_exc:
+                if cli_account:
+                    state.db.record_cli_account_usage(cli_account["id"], False, str(run_exc))
+                raise
+            finally:
+                _release_cli_lock(lock_id)
         elif brain == "gemini":
             import shutil
             gemini_bin = shutil.which("gemini")
             if not gemini_bin:
                 raise RuntimeError("未检测到本机 gemini CLI")
+            cli_account = state.db.get_active_cli_account("gemini")
+            allowed, lock_reason = _check_cli_account_lock("gemini", cli_account)
+            if not allowed:
+                raise RuntimeError(lock_reason)
             cli_args = _build_cli_args(gemini_bin, brain, prompt, permission_mode)
-            proc = await asyncio.create_subprocess_exec(
-                *cli_args,
-                cwd=cwd,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
-            reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
+            lock_id = _acquire_cli_lock(cli_account, "gemini", chat_id)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cli_args,
+                    cwd=cwd,
+                    env=_cli_profile_env(cli_account),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+                reply_text = (out.decode("utf-8", errors="replace") or err.decode("utf-8", errors="replace")).strip()
+                if cli_account:
+                    state.db.record_cli_account_usage(cli_account["id"], proc.returncode == 0,
+                                                      "" if proc.returncode == 0 else reply_text)
+            except Exception as run_exc:
+                if cli_account:
+                    state.db.record_cli_account_usage(cli_account["id"], False, str(run_exc))
+                raise
+            finally:
+                _release_cli_lock(lock_id)
     except Exception as exc:
         role = "system"
         reply_text = f"自动回复失败：{exc}"
@@ -1916,6 +1969,202 @@ def _mcp_config_or_404(name: str) -> dict[str, Any]:
 
 
 LOCAL_APPS = {"antigravity": "Antigravity", "codex": "Codex", "gemini": "Gemini", "rustdesk": "RustDesk"}
+CLI_ACCOUNT_PLATFORMS = {"agy", "codex", "claude", "gemini", "codebuddy"}
+DEFAULT_GUI_APPS = {"agy": "Antigravity", "codex": "Codex", "gemini": "Gemini"}
+
+
+def _effective_profile_home(profile_dir: str) -> Path:
+    raw = str(profile_dir or "").strip()
+    if not raw:
+        return Path.home()
+    return Path(raw).expanduser()
+
+
+def _cli_profile_env(account: dict[str, Any] | None) -> dict[str, str] | None:
+    if not account:
+        return None
+    raw_dir = str(account.get("profile_dir") or "").strip()
+    if not raw_dir:
+        return None
+    home_path = Path(raw_dir).expanduser().resolve()
+    home_path.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["HOME"] = str(home_path)
+    if account.get("platform") == "codex":
+        codex_home = home_path / ".codex"
+        codex_home.mkdir(parents=True, exist_ok=True)
+        env["CODEX_HOME"] = str(codex_home)
+    return env
+
+
+def _cli_account_auth_ok(platform: str, profile_dir: str) -> bool:
+    home = _effective_profile_home(profile_dir)
+    plat = str(platform or "").strip().lower()
+    if plat == "agy":
+        root = home / ".gemini" / "antigravity-cli"
+        return (root / "settings.json").is_file() or (root / "jetski_state.pbtxt").is_file()
+    if plat == "codex":
+        codex_root = home / ".codex"
+        return bool(os.environ.get("OPENAI_API_KEY")) or (codex_root / "auth.json").is_file() or (codex_root / "config.toml").is_file()
+    if plat == "claude":
+        return bool(os.environ.get("ANTHROPIC_API_KEY")) or (home / ".claude").is_dir()
+    if plat == "gemini":
+        return bool(os.environ.get("GEMINI_API_KEY")) or (home / ".gemini").is_dir()
+    if plat == "codebuddy":
+        return (home / ".codebuddy").is_dir()
+    return False
+
+
+def _is_gui_app_running(app_name: str) -> bool:
+    name = str(app_name or "").strip()
+    if not name or sys.platform != "darwin":
+        return False
+    try:
+        if subprocess.run(["pgrep", "-x", name], shell=False, timeout=1, check=False,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            return True
+        return subprocess.run(["pgrep", "-f", f"/{name}.app/"], shell=False, timeout=1, check=False,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _check_cli_account_lock(platform: str, account: dict[str, Any] | None) -> tuple[bool, str]:
+    if not account:
+        return True, ""
+    aid = str(account.get("id") or "")
+    label = str(account.get("label") or aid)
+    if aid and aid in state.active_cli_locks:
+        return False, f"账号「{label}」正在执行 CLI 任务，为避免同账号并发风控，请等待完成或切换其他账号。"
+    if account.get("shares_gui_account"):
+        gui_app = str(account.get("gui_app_name") or DEFAULT_GUI_APPS.get(platform, "")).strip()
+        if gui_app and _is_gui_app_running(gui_app):
+            return False, f"检测到 {gui_app} 桌面端正在运行（与「{label}」同账号互斥保护），为避免封号已阻止启动 CLI。请先关闭 {gui_app} 或在设置中切换其他备用账号。"
+    return True, ""
+
+
+def _acquire_cli_lock(account: dict[str, Any] | None, platform: str, chat_id: str) -> str:
+    if not account:
+        return ""
+    aid = str(account.get("id") or "")
+    if not aid:
+        return ""
+    state.active_cli_locks[aid] = {
+        "account_id": aid,
+        "platform": platform,
+        "label": str(account.get("label") or aid),
+        "gui_app_name": str(account.get("gui_app_name") or DEFAULT_GUI_APPS.get(platform, "")),
+        "shares_gui_account": bool(account.get("shares_gui_account")),
+        "chat_id": chat_id,
+        "started_at": time.time(),
+    }
+    return aid
+
+
+def _release_cli_lock(account_id: str) -> None:
+    if account_id:
+        state.active_cli_locks.pop(account_id, None)
+
+
+def _enrich_cli_account(account: dict[str, Any]) -> dict[str, Any]:
+    plat = str(account.get("platform") or "")
+    gui_app = str(account.get("gui_app_name") or DEFAULT_GUI_APPS.get(plat, "")).strip()
+    gui_running = bool(account.get("shares_gui_account") and gui_app and _is_gui_app_running(gui_app))
+    cli_locked = account["id"] in state.active_cli_locks
+    allowed, lock_reason = _check_cli_account_lock(plat, account)
+    return {
+        **account,
+        "gui_app_name": gui_app,
+        "auth_ok": _cli_account_auth_ok(plat, str(account.get("profile_dir") or "")),
+        "gui_running": gui_running,
+        "cli_locked": cli_locked,
+        "can_run": allowed,
+        "lock_reason": lock_reason,
+    }
+
+
+@app.get("/api/cli-accounts", dependencies=[Depends(require_token)])
+async def list_cli_accounts(platform: Optional[str] = None) -> dict[str, Any]:
+    rows = state.db.list_cli_accounts(platform=platform)
+    return {"accounts": [_enrich_cli_account(r) for r in rows]}
+
+
+@app.post("/api/cli-accounts", dependencies=[Depends(require_token)])
+async def create_cli_account(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    platform = str(payload.get("platform") or "").strip().lower()
+    if platform not in CLI_ACCOUNT_PLATFORMS:
+        raise HTTPException(400, f"platform must be one of {sorted(CLI_ACCOUNT_PLATFORMS)}")
+    label = str(payload.get("label") or "").strip()
+    if not label:
+        raise HTTPException(400, "label is required")
+    isolated = bool(payload.get("isolated", True))
+    profile_dir = str(payload.get("profile_dir") or "").strip()
+    if isolated and not profile_dir:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-") or uuid.uuid4().hex[:6]
+        profile_path = Path.home() / ".elysia-profiles" / platform / f"{slug}-{uuid.uuid4().hex[:4]}"
+        profile_path.mkdir(parents=True, exist_ok=True)
+        profile_dir = str(profile_path)
+    shares_gui = bool(payload.get("shares_gui_account", not isolated))
+    gui_app = str(payload.get("gui_app_name") or (DEFAULT_GUI_APPS.get(platform, "") if shares_gui else "")).strip()
+    row = state.db.create_cli_account(
+        platform=platform,
+        label=label,
+        profile_dir=profile_dir,
+        shares_gui_account=shares_gui,
+        gui_app_name=gui_app,
+        is_active=bool(payload.get("is_active", False)),
+    )
+    state.db.audit("cli_account_create", task_id=row["id"], detail=f"{platform}:{label}", operator=plugin_operator(request))
+    return {"account": _enrich_cli_account(row)}
+
+
+@app.put("/api/cli-accounts/{account_id}", dependencies=[Depends(require_token)])
+async def update_cli_account(account_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    updated = state.db.update_cli_account(account_id, **payload)
+    if not updated:
+        raise HTTPException(404, "cli account not found")
+    return {"account": _enrich_cli_account(updated)}
+
+
+@app.post("/api/cli-accounts/{account_id}/activate", dependencies=[Depends(require_token)])
+async def activate_cli_account(account_id: str) -> dict[str, Any]:
+    updated = state.db.activate_cli_account(account_id)
+    if not updated:
+        raise HTTPException(404, "cli account not found")
+    return {"account": _enrich_cli_account(updated)}
+
+
+@app.delete("/api/cli-accounts/{account_id}", dependencies=[Depends(require_token)])
+async def delete_cli_account(account_id: str) -> dict[str, Any]:
+    if not state.db.delete_cli_account(account_id):
+        raise HTTPException(404, "cli account not found")
+    return {"deleted": True, "id": account_id}
+
+
+@app.post("/api/cli-accounts/{account_id}/login", dependencies=[Depends(require_token)])
+async def login_cli_account(account_id: str) -> dict[str, Any]:
+    account = state.db.get_cli_account(account_id)
+    if not account:
+        raise HTTPException(404, "cli account not found")
+    if sys.platform != "darwin":
+        raise HTTPException(501, "仅支持在 macOS 主控机上打开终端登录")
+    plat = account["platform"]
+    cmd_name = {"agy": "agy", "codex": "codex", "claude": "claude", "gemini": "gemini", "codebuddy": "codebuddy"}.get(plat, plat)
+    login_sub = "login" if plat in {"codex", "agy"} else ""
+    profile_dir = str(account.get("profile_dir") or "").strip()
+    if profile_dir:
+        Path(profile_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        shell_cmd = f"export HOME={shlex.quote(str(Path(profile_dir).expanduser()))}"
+        if plat == "codex":
+            shell_cmd += f" CODEX_HOME={shlex.quote(str(Path(profile_dir).expanduser() / '.codex'))}"
+        shell_cmd += f" && {cmd_name} {login_sub}".rstrip()
+    else:
+        shell_cmd = f"{cmd_name} {login_sub}".rstrip()
+    script = f'tell application "Terminal" to do script {json.dumps(shell_cmd)}'
+    proc = await asyncio.create_subprocess_exec("osascript", "-e", script)
+    await proc.wait()
+    await asyncio.create_subprocess_exec("open", "-a", "Terminal")
+    return {"ok": True, "command": shell_cmd}
 
 def _tailscale_target_ok(value: str) -> bool:
     if not isinstance(value, str) or not value:
@@ -1994,14 +2243,32 @@ async def local_open_app(payload: dict[str, Any], request: Request) -> dict[str,
         raise HTTPException(400, "不支持的应用")
     if sys.platform != "darwin":
         raise HTTPException(501, "仅支持在 macOS 主控机上打开软件")
+    app_name = LOCAL_APPS[app_id]
+    for lock in state.active_cli_locks.values():
+        if lock.get("shares_gui_account") and lock.get("gui_app_name") == app_name:
+            raise HTTPException(409, f"检测到同账号 CLI（{lock.get('label')}）正在运行，为避免封号已阻止打开 {app_name} 桌面端。")
     state.db.audit("local_open_app", detail=app_id, operator=plugin_operator(request))
     try:
-        process = await asyncio.create_subprocess_exec("open", "-a", LOCAL_APPS[app_id])
+        process = await asyncio.create_subprocess_exec("open", "-a", app_name)
         code = await process.wait()
     except OSError:
         raise HTTPException(502, "无法启动 macOS open") from None
     if code:
         raise HTTPException(502, "打开失败，请检查主控机是否已安装该软件")
+    return {"ok": True, "app": app_id}
+
+
+@app.post("/api/local/quit-app", dependencies=[Depends(require_token)])
+async def local_quit_app(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    app_id = payload.get("app")
+    if not isinstance(app_id, str) or app_id not in LOCAL_APPS:
+        raise HTTPException(400, "不支持的应用")
+    if sys.platform != "darwin":
+        raise HTTPException(501, "仅支持在 macOS 主控机上关闭软件")
+    app_name = LOCAL_APPS[app_id]
+    state.db.audit("local_quit_app", detail=app_id, operator=plugin_operator(request))
+    proc = await asyncio.create_subprocess_exec("osascript", "-e", f'tell application "{app_name}" to quit')
+    await proc.wait()
     return {"ok": True, "app": app_id}
 
 @app.post("/api/local/open-rustdesk", dependencies=[Depends(require_token)])

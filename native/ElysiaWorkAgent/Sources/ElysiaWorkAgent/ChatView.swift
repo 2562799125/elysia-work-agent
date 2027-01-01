@@ -673,6 +673,7 @@ struct ChatView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .onHover { isHovering in
             hoveredPermissionMode = isHovering ? mode : nil
         }

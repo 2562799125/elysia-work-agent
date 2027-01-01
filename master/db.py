@@ -178,6 +178,22 @@ class Database:
                     author TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_diff_annotations_subtask ON diff_annotations(pipeline_id, subtask_id, resolved);
+                CREATE TABLE IF NOT EXISTS cli_accounts (
+                    id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    profile_dir TEXT NOT NULL DEFAULT '',
+                    shares_gui_account INTEGER NOT NULL DEFAULT 1,
+                    gui_app_name TEXT NOT NULL DEFAULT '',
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    calls INTEGER NOT NULL DEFAULT 0,
+                    failures INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    last_used_at REAL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cli_accounts_platform ON cli_accounts(platform, is_active DESC, created_at ASC);
                 """
             )
             conn.execute("BEGIN IMMEDIATE")
@@ -209,6 +225,9 @@ class Database:
                 self._seed_env_providers(conn)
                 if conn.execute("SELECT 1 FROM providers LIMIT 1").fetchone():
                     conn.execute("PRAGMA user_version=1")
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+                self._seed_default_cli_accounts(conn)
+                conn.execute("PRAGMA user_version=2")
 
     def list_node_bindings(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -802,3 +821,139 @@ class Database:
         if vals:
             with self._lock, self._connect() as conn: conn.execute(f"UPDATE tasks SET {', '.join(k+'=?' for k in vals)} WHERE task_id=?",[*vals.values(),tid])
         return self.get_task(tid)
+
+    # ── CLI Subscription Accounts ─────────────────────────────────────────
+
+    def _seed_default_cli_accounts(self, conn: sqlite3.Connection) -> None:
+        if conn.execute("SELECT 1 FROM cli_accounts LIMIT 1").fetchone():
+            return
+        now = time.time()
+        defaults = [
+            ("cli-agy-default", "agy", "Antigravity 默认账号", "", 1, "Antigravity", 1),
+            ("cli-codex-default", "codex", "Codex 默认账号", "", 1, "Codex", 1),
+        ]
+        for aid, platform, label, profile_dir, shares_gui, gui_app, is_active in defaults:
+            conn.execute(
+                "INSERT INTO cli_accounts(id,platform,label,profile_dir,shares_gui_account,gui_app_name,is_active,calls,failures,last_error,last_used_at,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,0,0,'',NULL,?,?)",
+                (aid, platform, label, profile_dir, shares_gui, gui_app, is_active, now, now),
+            )
+
+    @staticmethod
+    def _cli_account_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if not row:
+            return None
+        d = dict(row)
+        d["shares_gui_account"] = bool(d.get("shares_gui_account", 1))
+        d["is_active"] = bool(d.get("is_active", 0))
+        return d
+
+    def list_cli_accounts(self, platform: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if platform:
+                rows = conn.execute(
+                    "SELECT * FROM cli_accounts WHERE platform=? ORDER BY is_active DESC, created_at ASC",
+                    (str(platform).strip().lower(),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM cli_accounts ORDER BY platform ASC, is_active DESC, created_at ASC"
+                ).fetchall()
+            return [self._cli_account_row(r) for r in rows if r]
+
+    def get_cli_account(self, account_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cli_accounts WHERE id=?", (str(account_id),)).fetchone()
+            return self._cli_account_row(row)
+
+    def get_active_cli_account(self, platform: str) -> dict[str, Any] | None:
+        plat = str(platform or "").strip().lower()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM cli_accounts WHERE platform=? ORDER BY is_active DESC, created_at ASC LIMIT 1",
+                (plat,),
+            ).fetchone()
+            return self._cli_account_row(row)
+
+    def create_cli_account(
+        self,
+        platform: str,
+        label: str,
+        profile_dir: str = "",
+        shares_gui_account: bool = True,
+        gui_app_name: str = "",
+        is_active: bool = False,
+        account_id: str | None = None,
+    ) -> dict[str, Any]:
+        plat = str(platform or "").strip().lower()
+        aid = str(account_id or f"cli-{plat}-{uuid.uuid4().hex[:8]}").strip()
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            has_any = conn.execute("SELECT 1 FROM cli_accounts WHERE platform=? LIMIT 1", (plat,)).fetchone()
+            active_flag = 1 if (is_active or not has_any) else 0
+            if active_flag:
+                conn.execute("UPDATE cli_accounts SET is_active=0 WHERE platform=?", (plat,))
+            conn.execute(
+                "INSERT INTO cli_accounts(id,platform,label,profile_dir,shares_gui_account,gui_app_name,is_active,calls,failures,last_error,last_used_at,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,0,0,'',NULL,?,?)",
+                (aid, plat, str(label).strip() or aid, str(profile_dir or "").strip(),
+                 int(bool(shares_gui_account)), str(gui_app_name or "").strip(), active_flag, now, now),
+            )
+        return self.get_cli_account(aid)  # type: ignore[return-value]
+
+    def update_cli_account(self, account_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active"}
+        vals: dict[str, Any] = {}
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            if k in {"shares_gui_account", "is_active"}:
+                vals[k] = int(bool(v))
+            else:
+                vals[k] = str(v or "").strip()
+        if not vals:
+            return self.get_cli_account(account_id)
+        vals["updated_at"] = time.time()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("SELECT * FROM cli_accounts WHERE id=?", (str(account_id),)).fetchone()
+            if not cur:
+                return None
+            if vals.get("is_active") == 1:
+                conn.execute("UPDATE cli_accounts SET is_active=0 WHERE platform=?", (cur["platform"],))
+            conn.execute(
+                f"UPDATE cli_accounts SET {', '.join(k + '=?' for k in vals)} WHERE id=?",
+                [*vals.values(), str(account_id)],
+            )
+        return self.get_cli_account(account_id)
+
+    def activate_cli_account(self, account_id: str) -> dict[str, Any] | None:
+        return self.update_cli_account(account_id, is_active=True)
+
+    def delete_cli_account(self, account_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("SELECT platform, is_active FROM cli_accounts WHERE id=?", (str(account_id),)).fetchone()
+            if not cur:
+                return False
+            conn.execute("DELETE FROM cli_accounts WHERE id=?", (str(account_id),))
+            if cur["is_active"]:
+                nxt = conn.execute(
+                    "SELECT id FROM cli_accounts WHERE platform=? ORDER BY created_at ASC LIMIT 1",
+                    (cur["platform"],),
+                ).fetchone()
+                if nxt:
+                    conn.execute("UPDATE cli_accounts SET is_active=1 WHERE id=?", (nxt["id"],))
+            return True
+
+    def record_cli_account_usage(self, account_id: str, ok: bool, error: str = "") -> None:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            if ok:
+                conn.execute(
+                    "UPDATE cli_accounts SET calls=calls+1, last_error='', last_used_at=?, updated_at=? WHERE id=?",
+                    (now, now, str(account_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE cli_accounts SET calls=calls+1, failures=failures+1, last_error=?, last_used_at=?, updated_at=? WHERE id=?",
+                    (str(error or "")[:300], now, now, str(account_id)),
+                )

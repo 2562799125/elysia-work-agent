@@ -815,29 +815,96 @@ struct CommandPaletteSheet: View {
 // MARK: - Settings
 
 struct SettingsView: View {
+    enum SettingsTab: String, CaseIterable, Identifiable {
+        case general = "通用与后端"
+        case accounts = "账号配置"
+        case pairing = "手机配对"
+
+        var id: String { rawValue }
+    }
+
     @ObservedObject var store: WorkbenchStore
+    @State private var selectedTab: SettingsTab = .general
     @State private var selectedRepoPath = ""
     @State private var pairURL = ""
     @State private var showPairingQR = false
 
+    // Add CLI account state
+    @State private var newCliPlatform = "agy"
+    @State private var newCliLabel = ""
+    @State private var newCliIsolated = true
+    @State private var newCliSharesGui = false
+    @State private var addingCliAccount = false
+
+    // Add API provider state
+    @State private var newApiName = ""
+    @State private var newApiBaseUrl = ""
+    @State private var newApiKey = ""
+    @State private var newApiModel = ""
+    @State private var apiProbeMessage = ""
+    @State private var apiProbeOk = false
+    @State private var probingApi = false
+    @State private var savingApi = false
+
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 10) {
-                    Image(systemName: "sparkles.rectangle.stack")
-                        .font(.system(size: 26))
-                        .foregroundStyle(StarryTheme.accent)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(AppInfo.versionBadge)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(StarryTheme.accent)
-                        Text(AppInfo.displayName)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(StarryTheme.textPrimary)
-                    }
+        VStack(spacing: 0) {
+            headerBar
+            Divider().overlay(StarryTheme.border)
+
+            Group {
+                switch selectedTab {
+                case .general:
+                    generalTab
+                case .accounts:
+                    accountsTab
+                case .pairing:
+                    pairingTab
                 }
             }
+        }
+        .frame(width: 640, height: 620)
+        .background(StarryTheme.bg)
+        .onAppear {
+            selectedRepoPath = store.repoPath
+            let macIP = store.remoteInfo.macTailscaleIp.trimmingCharacters(in: .whitespacesAndNewlines)
+            pairURL = macIP.isEmpty ? store.serverURLString : "http://\(macIP):\(store.port)"
+            showPairingQR = false
+            Task {
+                await store.refreshCliAccounts()
+                await store.refreshApiProviders()
+            }
+        }
+    }
 
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles.rectangle.stack")
+                .font(.system(size: 22))
+                .foregroundStyle(StarryTheme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AppInfo.displayName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                Text(AppInfo.versionBadge)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(StarryTheme.accent)
+            }
+            Spacer()
+            Picker("", selection: $selectedTab) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 280)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(StarryTheme.card)
+    }
+
+    private var generalTab: some View {
+        Form {
             Section("项目与服务") {
                 HStack {
                     TextField("仓库路径", text: $store.repoPath)
@@ -867,6 +934,356 @@ struct SettingsView: View {
                 }
             }
 
+            HStack {
+                Spacer()
+                Button("保存并重连") {
+                    Task {
+                        await store.reconnectWithSettings(
+                            repoPath: store.repoPath,
+                            autoStart: store.autoStartBackend
+                        )
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.accent)
+            }
+        }
+        .formStyle(.grouped)
+        .padding(12)
+    }
+
+    private var accountsTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                cliAccountsSection
+                Divider().overlay(StarryTheme.border)
+                apiProvidersSection
+            }
+            .padding(18)
+        }
+    }
+
+    private var cliAccountsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本地 CLI 订阅账号")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                    Text("支持同平台保存多个隔离账号；开启「同号互斥」后，若本机对应桌面端正在运行则禁止启动 CLI，避免封号。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                }
+                Spacer()
+                Button {
+                    Task { await store.refreshCliAccounts() }
+                } label: {
+                    Label("刷新状态", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if store.cliAccounts.isEmpty {
+                Text("暂无 CLI 账号配置，请在下方添加。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StarryTheme.textMuted)
+                    .padding(.vertical, 8)
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(store.cliAccounts) { account in
+                        cliAccountCard(account)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("添加 CLI 账号")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+
+                HStack(spacing: 10) {
+                    Picker("平台", selection: $newCliPlatform) {
+                        Text("Antigravity (agy)").tag("agy")
+                        Text("Codex").tag("codex")
+                        Text("Claude Code").tag("claude")
+                        Text("Gemini CLI").tag("gemini")
+                        Text("WorkBuddy").tag("codebuddy")
+                    }
+                    .frame(width: 190)
+
+                    TextField("账号别名（如：主力号 / 备用号2）", text: $newCliLabel)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                HStack(spacing: 16) {
+                    Toggle("创建独立隔离配置目录（推荐，支持同平台多账号）", isOn: $newCliIsolated)
+                        .font(.system(size: 11))
+                    Toggle("与桌面 GUI 共用同一账号（启用防封互斥）", isOn: $newCliSharesGui)
+                        .font(.system(size: 11))
+                }
+
+                HStack {
+                    Spacer()
+                    Button(addingCliAccount ? "添加中…" : "＋ 添加 CLI 账号") {
+                        let label = newCliLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !label.isEmpty else { return }
+                        addingCliAccount = true
+                        let guiApp = defaultGuiAppName(for: newCliPlatform)
+                        Task {
+                            let ok = await store.createCliAccount(
+                                platform: newCliPlatform,
+                                label: label,
+                                isolated: newCliIsolated,
+                                sharesGuiAccount: newCliSharesGui,
+                                guiAppName: newCliSharesGui ? guiApp : ""
+                            )
+                            addingCliAccount = false
+                            if ok {
+                                newCliLabel = ""
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.accent)
+                    .disabled(addingCliAccount || newCliLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(12)
+            .background(StarryTheme.card)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.border))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func cliAccountCard(_ account: CliAccount) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(account.canRun ? (account.authOk ? StarryTheme.green : StarryTheme.amber) : StarryTheme.rose)
+                    .frame(width: 8, height: 8)
+
+                Text(account.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+
+                statusTag(account.platformTitle, color: StarryTheme.accent, bg: StarryTheme.accentSoft)
+
+                if account.isActive {
+                    statusTag("当前启用", color: StarryTheme.green, bg: StarryTheme.greenSoft)
+                }
+
+                statusTag(
+                    account.authOk ? "已登录" : "未登录/缺凭证",
+                    color: account.authOk ? StarryTheme.green : StarryTheme.amber,
+                    bg: account.authOk ? StarryTheme.greenSoft : StarryTheme.amberSoft
+                )
+
+                if account.guiRunning {
+                    statusTag("GUI 运行中·已互斥锁定", color: StarryTheme.rose, bg: StarryTheme.roseSoft)
+                } else if account.cliLocked {
+                    statusTag("CLI 执行中·已锁", color: StarryTheme.amber, bg: StarryTheme.amberSoft)
+                }
+
+                Spacer()
+
+                Text("调用 \(account.calls) 次" + (account.failures > 0 ? " · 失败 \(account.failures)" : ""))
+                    .font(.system(size: 10))
+                    .foregroundStyle(StarryTheme.textMuted)
+            }
+
+            HStack(spacing: 10) {
+                Text(account.profileDir.isEmpty ? "配置目录：系统默认" : "隔离目录：\(account.profileDir)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            if !account.lockReason.isEmpty {
+                HStack(spacing: 8) {
+                    Text(account.lockReason)
+                        .font(.system(size: 11))
+                        .foregroundStyle(StarryTheme.rose)
+                    Spacer()
+                    if account.guiRunning, let appKey = guiAppKey(for: account.platform) {
+                        Button("关闭桌面端") {
+                            Task { await store.quitLocalApp(appKey) }
+                        }
+                        .font(.system(size: 11))
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(8)
+                .background(StarryTheme.roseSoft.opacity(0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+
+            HStack(spacing: 10) {
+                Toggle("同号 GUI 互斥保护", isOn: Binding(
+                    get: { account.sharesGuiAccount },
+                    set: { value in
+                        Task { await store.toggleCliAccountGuiMutex(id: account.id, sharesGuiAccount: value) }
+                    }
+                ))
+                .font(.system(size: 11))
+                .toggleStyle(.checkbox)
+
+                Spacer()
+
+                Button("终端登录") {
+                    Task { await store.loginCliAccount(id: account.id) }
+                }
+                .font(.system(size: 11))
+                .buttonStyle(.bordered)
+
+                if !account.isActive {
+                    Button("设为启用") {
+                        Task { await store.activateCliAccount(id: account.id) }
+                    }
+                    .font(.system(size: 11))
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.accent)
+                }
+
+                Button("删除") {
+                    Task { await store.deleteCliAccount(id: account.id) }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(StarryTheme.rose)
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(12)
+        .background(account.isActive ? StarryTheme.accentSoft.opacity(0.25) : StarryTheme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(account.isActive ? StarryTheme.accent.opacity(0.5) : StarryTheme.border)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var apiProvidersSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("API 添加（收口配置）")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(StarryTheme.textPrimary)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    TextField("名称（如：DeepSeek）", text: $newApiName)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Base URL（如：https://api.deepseek.com）", text: $newApiBaseUrl)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                HStack(spacing: 10) {
+                    SecureField("API Key", text: $newApiKey)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("默认模型（可选）", text: $newApiModel)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 190)
+                }
+
+                HStack(spacing: 10) {
+                    if !apiProbeMessage.isEmpty {
+                        Text(apiProbeMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(apiProbeOk ? StarryTheme.green : StarryTheme.rose)
+                    }
+                    Spacer()
+                    Button(probingApi ? "测活中…" : "测试连通") {
+                        let base = newApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let key = newApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !base.isEmpty, !key.isEmpty else { return }
+                        probingApi = true
+                        Task {
+                            let res = await store.probeApiProvider(baseUrl: base, apiKey: key)
+                            probingApi = false
+                            apiProbeOk = res.ok
+                            apiProbeMessage = res.message
+                            if res.ok && newApiModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !res.recommendedModel.isEmpty {
+                                newApiModel = res.recommendedModel
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(probingApi || newApiBaseUrl.isEmpty || newApiKey.isEmpty)
+
+                    Button(savingApi ? "保存中…" : "＋ 添加 API") {
+                        let name = newApiName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let base = newApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let key = newApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty, !base.isEmpty, !key.isEmpty else { return }
+                        savingApi = true
+                        Task {
+                            let ok = await store.createApiProvider(
+                                name: name,
+                                baseUrl: base,
+                                apiKey: key,
+                                defaultModel: newApiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                            )
+                            savingApi = false
+                            if ok {
+                                newApiName = ""
+                                newApiBaseUrl = ""
+                                newApiKey = ""
+                                newApiModel = ""
+                                apiProbeMessage = ""
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.accent)
+                    .disabled(savingApi || newApiName.isEmpty || newApiBaseUrl.isEmpty || newApiKey.isEmpty)
+                }
+            }
+            .padding(12)
+            .background(StarryTheme.card)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.border))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+            if !store.apiProviders.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(store.apiProviders) { item in
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(item.enabled ? StarryTheme.green : StarryTheme.textMuted)
+                                .frame(width: 7, height: 7)
+                            Text(item.name)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(item.maskedKey)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(StarryTheme.textMuted)
+                            if !item.defaultModel.isEmpty {
+                                statusTag(item.defaultModel, color: StarryTheme.textSecondary, bg: StarryTheme.bg)
+                            }
+                            Spacer()
+                            Button(item.enabled ? "停用" : "启用") {
+                                Task { await store.toggleApiProvider(id: item.id, enabled: !item.enabled) }
+                            }
+                            .font(.system(size: 11))
+                            .buttonStyle(.bordered)
+                            Button("删除") {
+                                Task { await store.deleteApiProvider(id: item.id) }
+                            }
+                            .font(.system(size: 11))
+                            .foregroundStyle(StarryTheme.rose)
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(StarryTheme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(StarryTheme.border))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+            }
+        }
+    }
+
+    private var pairingTab: some View {
+        Form {
             Section("手机配对二维码（iOS elysia mobile）") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("用自己的 iPhone 扫描二维码，快速填入工作台地址和配对信息。")
@@ -908,30 +1325,36 @@ struct SettingsView: View {
                     }
                 }
             }
-
-            HStack {
-                Spacer()
-                Button("保存并重连") {
-                    Task {
-                        await store.reconnectWithSettings(
-                            repoPath: store.repoPath,
-                            autoStart: store.autoStartBackend
-                        )
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(StarryTheme.accent)
-            }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 560)
-        .padding(18)
-        .background(StarryTheme.bg)
-        .onAppear {
-            selectedRepoPath = store.repoPath
-            let macIP = store.remoteInfo.macTailscaleIp.trimmingCharacters(in: .whitespacesAndNewlines)
-            pairURL = macIP.isEmpty ? store.serverURLString : "http://\(macIP):\(store.port)"
-            showPairingQR = false
+        .padding(12)
+    }
+
+    private func statusTag(_ text: String, color: Color, bg: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(bg)
+            .clipShape(Capsule())
+    }
+
+    private func defaultGuiAppName(for platform: String) -> String {
+        switch platform {
+        case "agy": return "Antigravity"
+        case "codex": return "Codex"
+        case "gemini": return "Gemini"
+        default: return ""
+        }
+    }
+
+    private func guiAppKey(for platform: String) -> String? {
+        switch platform {
+        case "agy": return "antigravity"
+        case "codex": return "codex"
+        case "gemini": return "gemini"
+        default: return nil
         }
     }
 

@@ -51,6 +51,8 @@ private final class JSONDictBox: @unchecked Sendable {
     @Published var detailSlotId: String?
     @Published var workspaceModalChat: MasterChat?
     @Published var renameChatTarget: MasterChat?
+    @Published var cliAccounts: [CliAccount] = []
+    @Published var apiProviders: [ApiProviderItem] = []
 
     @Published var repoPath: String {
         didSet {
@@ -991,6 +993,16 @@ private final class JSONDictBox: @unchecked Sendable {
                 let message = ChatMessage(chatId: chatId, role: "system", content: reply, brain: selectedChat?.brain ?? "antigravity")
                 appendMessageIfNeeded(message)
                 thinkingChatIds.remove(chatId)
+            } else if jsonString(response, "status") != "auto_replying" {
+                thinkingChatIds.remove(chatId)
+            } else {
+                // Safety timeout: never leave the UI spinner stuck if MCP/CLI hangs or WS drops.
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 190_000_000_000)
+                    guard let self, self.thinkingChatIds.contains(chatId) else { return }
+                    self.thinkingChatIds.remove(chatId)
+                    await self.loadChat(chatId)
+                }
             }
         } catch {
             thinkingChatIds.remove(chatId)
@@ -1225,6 +1237,164 @@ private final class JSONDictBox: @unchecked Sendable {
             _ = try await requestJSON(path: "/api/local/open-app", method: "POST", body: ["app": app])
         } catch {
             presentError(error, fallback: "打开本地应用失败")
+        }
+    }
+
+    func quitLocalApp(_ app: String) async {
+        do {
+            _ = try await requestJSON(path: "/api/local/quit-app", method: "POST", body: ["app": app])
+            await refreshCliAccounts()
+            showToast("已请求关闭 \(app)")
+        } catch {
+            presentError(error, fallback: "关闭桌面端失败")
+        }
+    }
+
+    // MARK: - CLI & API Account Configuration
+
+    func refreshCliAccounts() async {
+        do {
+            let json = try await requestJSON(path: "/api/cli-accounts", method: "GET")
+            let rows = (json["accounts"] as? [[String: Any]]) ?? []
+            cliAccounts = rows.compactMap(CliAccount.init(dict:))
+        } catch {
+            // Keep existing list on transient poll failure
+        }
+    }
+
+    func createCliAccount(platform: String, label: String, isolated: Bool, sharesGuiAccount: Bool, guiAppName: String) async -> Bool {
+        do {
+            _ = try await requestJSON(
+                path: "/api/cli-accounts",
+                method: "POST",
+                body: [
+                    "platform": platform,
+                    "label": label,
+                    "isolated": isolated,
+                    "shares_gui_account": sharesGuiAccount,
+                    "gui_app_name": guiAppName,
+                ]
+            )
+            await refreshCliAccounts()
+            showToast("已添加账号「\(label)」")
+            return true
+        } catch {
+            presentError(error, fallback: "添加 CLI 账号失败")
+            return false
+        }
+    }
+
+    func activateCliAccount(id: String) async {
+        do {
+            _ = try await requestJSON(path: "/api/cli-accounts/\(pathComponent(id))/activate", method: "POST")
+            await refreshCliAccounts()
+            showToast("已切换启用账号")
+        } catch {
+            presentError(error, fallback: "切换账号失败")
+        }
+    }
+
+    func toggleCliAccountGuiMutex(id: String, sharesGuiAccount: Bool) async {
+        do {
+            _ = try await requestJSON(
+                path: "/api/cli-accounts/\(pathComponent(id))",
+                method: "PUT",
+                body: ["shares_gui_account": sharesGuiAccount]
+            )
+            await refreshCliAccounts()
+        } catch {
+            presentError(error, fallback: "更新同号互斥保护失败")
+        }
+    }
+
+    func deleteCliAccount(id: String) async {
+        do {
+            _ = try await requestJSON(path: "/api/cli-accounts/\(pathComponent(id))", method: "DELETE")
+            await refreshCliAccounts()
+            showToast("已删除 CLI 账号")
+        } catch {
+            presentError(error, fallback: "删除 CLI 账号失败")
+        }
+    }
+
+    func loginCliAccount(id: String) async {
+        do {
+            _ = try await requestJSON(path: "/api/cli-accounts/\(pathComponent(id))/login", method: "POST")
+            showToast("已在终端打开登录流程")
+        } catch {
+            presentError(error, fallback: "打开登录终端失败")
+        }
+    }
+
+    func refreshApiProviders() async {
+        do {
+            let json = try await requestJSON(path: "/api/providers", method: "GET")
+            let rows = (json["providers"] as? [[String: Any]]) ?? []
+            apiProviders = rows.compactMap(ApiProviderItem.init(dict:))
+        } catch {
+            // Keep existing list on transient poll failure
+        }
+    }
+
+    func probeApiProvider(baseUrl: String, apiKey: String) async -> (ok: Bool, message: String, recommendedModel: String) {
+        do {
+            let json = try await requestJSON(
+                path: "/api/providers/probe",
+                method: "POST",
+                body: ["base_url": baseUrl, "api_key": apiKey]
+            )
+            let ok = (json["ok"] as? Bool) ?? false
+            let rec = (json["recommended_model"] as? String) ?? ""
+            let models = (json["models"] as? [String]) ?? []
+            let err = (json["error"] as? String) ?? ""
+            let msg = ok ? "连接成功（发现 \(models.count) 个模型）" : (err.isEmpty ? "测活失败" : err)
+            return (ok, msg, rec)
+        } catch {
+            return (false, error.localizedDescription, "")
+        }
+    }
+
+    func createApiProvider(name: String, baseUrl: String, apiKey: String, defaultModel: String) async -> Bool {
+        do {
+            _ = try await requestJSON(
+                path: "/api/providers",
+                method: "POST",
+                body: [
+                    "name": name,
+                    "base_url": baseUrl,
+                    "api_key": apiKey,
+                    "default_model": defaultModel,
+                ]
+            )
+            await refreshApiProviders()
+            showToast("已保存 API「\(name)」")
+            return true
+        } catch {
+            presentError(error, fallback: "保存 API 失败")
+            return false
+        }
+    }
+
+    func toggleApiProvider(id: String, enabled: Bool) async {
+        do {
+            _ = try await requestJSON(
+                path: "/api/providers/\(pathComponent(id))/toggle",
+                method: "POST",
+                body: ["enabled": enabled]
+            )
+            await refreshApiProviders()
+        } catch {
+            presentError(error, fallback: "切换 API 状态失败")
+        }
+    }
+
+    func deleteApiProvider(id: String) async {
+        do {
+            _ = try await requestJSON(path: "/api/providers/\(pathComponent(id))", method: "DELETE")
+            await refreshApiProviders()
+            showToast("已删除 API")
+        } catch {
+            presentError(error, fallback: "删除 API 失败")
         }
     }
 

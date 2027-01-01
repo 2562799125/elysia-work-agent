@@ -3,6 +3,7 @@ import AppKit
 
 struct ContentView: View {
     @ObservedObject var store: WorkbenchStore
+    @Environment(\.openSettings) private var openSettings
     @State private var showOffline = false
     @State private var showPipelines = false
 
@@ -232,7 +233,8 @@ struct ContentView: View {
                     .foregroundStyle(StarryTheme.textMuted)
                 Spacer()
                 Button {
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                    openSettings()
                 } label: {
                     Image(systemName: "gearshape")
                 }
