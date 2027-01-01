@@ -1273,6 +1273,69 @@ async def probe_provider(payload: dict[str, Any]) -> dict[str, Any]:
     return {**result, "provider": public_provider(state.db.get_provider(stored["id"]))}
 
 
+def _build_review_packet(pipeline: dict[str, Any], subtask: dict[str, Any]) -> str:
+    """Build the Markdown handoff a human or external Reviewer can consume."""
+    requirement = str(pipeline.get("requirement") or "")
+    title = str(subtask.get("title") or "")
+    description = str(subtask.get("description") or "")
+    acceptance = str(subtask.get("acceptance") or "")
+    test_output = str(subtask.get("test_output") or "")[:6000]
+    diff = str(subtask.get("diff") or "")[:12000]
+    return "\n".join((
+        "# 待审查任务", "", "## 流水线需求", requirement, "",
+        "## 子任务", f"### {title}", description, "",
+        "## 预写审查清单", acceptance, "", "## 测试结果",
+        "```text", test_output, "```", "", "## 代码 Diff",
+        "```diff", diff, "```",
+    ))
+
+
+@app.get("/api/reviews/pending", dependencies=[Depends(require_token)])
+async def api_pending_reviews() -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    for pipeline in state.orchestrator.list_pipelines(100):
+        pipeline_id = str(pipeline.get("pipeline_id") or "")
+        pipeline_status = str(pipeline.get("status") or "")
+        subtasks = list(pipeline.get("subtasks") or [])
+        if pipeline_id:
+            persisted_subtasks = state.db.list_subtasks(pipeline_id)
+            known_ids = {str(item.get("subtask_id") or item.get("id") or "") for item in subtasks if isinstance(item, dict)}
+            subtasks.extend(
+                item for item in persisted_subtasks
+                if str(item.get("subtask_id") or item.get("id") or "") not in known_ids
+            )
+        for subtask in subtasks:
+            if not isinstance(subtask, dict):
+                continue
+            subtask_status = str(subtask.get("status") or "")
+            if not (subtask_status == "reviewing" or (
+                pipeline_status == "waiting_review" and subtask_status in {"reviewing", "pending_review"}
+            )):
+                continue
+            subtask_id = str(subtask.get("subtask_id") or subtask.get("id") or "")
+            acceptance = str(subtask.get("acceptance") or "")
+            diff = str(subtask.get("diff") or "")
+            test_output = str(subtask.get("test_output") or "")
+            item = {
+                "id": f"{pipeline_id}:{subtask_id}",
+                "pipeline_id": pipeline_id,
+                "pipeline_status": pipeline_status,
+                "requirement": str(pipeline.get("requirement") or ""),
+                "subtask_id": subtask_id,
+                "title": str(subtask.get("title") or ""),
+                "description": str(subtask.get("description") or ""),
+                "acceptance": acceptance,
+                "coder_slot_id": subtask.get("coder_slot_id") or subtask.get("assigned_slot"),
+                "diff": diff, "test_output": test_output,
+                "attempt": subtask.get("attempt", subtask.get("round", 0)),
+            }
+            item["review_packet"] = _build_review_packet(
+                pipeline, {**subtask, "acceptance": acceptance, "diff": diff, "test_output": test_output}
+            )
+            items.append(item)
+    return {"count": len(items), "reviews": items}
+
+
 @app.get("/api/pipelines", dependencies=[Depends(require_token)])
 async def api_pipelines(limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
     return {"pipelines": state.orchestrator.list_pipelines(limit)}

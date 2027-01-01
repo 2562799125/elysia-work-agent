@@ -53,6 +53,8 @@ private final class JSONDictBox: @unchecked Sendable {
     @Published var renameChatTarget: MasterChat?
     @Published var cliAccounts: [CliAccount] = []
     @Published var apiProviders: [ApiProviderItem] = []
+    @Published var pendingReviews: [PendingReviewItem] = []
+    @Published var showPendingReviewsSheet: Bool = false
 
     @Published var repoPath: String {
         didSet {
@@ -85,6 +87,7 @@ private final class JSONDictBox: @unchecked Sendable {
     private var toastToken = UUID()
     private var chatCache: [String: MasterChat] = [:]
     private var chatLoadGeneration: Int = 0
+    private var notifiedReviewIDs: Set<String> = []
 
     private enum StoreError: LocalizedError {
         case invalidURL
@@ -496,6 +499,11 @@ private final class JSONDictBox: @unchecked Sendable {
             if let pipeline = PipelineItem(json: payload) {
                 upsertPipeline(pipeline)
             }
+            if jsonString(payload, "status").lowercased() == "waiting_review" {
+                Task { [weak self] in
+                    await self?.refreshPendingReviews()
+                }
+            }
         case "pty_output":
             handlePtyOutput(event)
         case "pty_state":
@@ -739,6 +747,93 @@ private final class JSONDictBox: @unchecked Sendable {
         await chatsTask
         await desktopDirsTask
         await remoteInfoTask
+        await refreshPendingReviews()
+    }
+
+    func refreshPendingReviews() async {
+        do {
+            let response = try await requestJSON(path: "/api/reviews/pending", method: "GET")
+            let loaded = jsonArray(response, "reviews", "pending_reviews").compactMap {
+                ($0 as? [String: Any]).flatMap(PendingReviewItem.init(dict:))
+            }
+            pendingReviews = loaded
+
+            let currentIDs = Set(loaded.map(\.id))
+            notifiedReviewIDs.formIntersection(currentIDs)
+            let newItems = loaded.filter { notifiedReviewIDs.insert($0.id).inserted }
+            guard !newItems.isEmpty else {
+                return
+            }
+
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            }
+            let updatedSettings = await center.notificationSettings()
+            guard updatedSettings.authorizationStatus == .authorized || updatedSettings.authorizationStatus == .provisional else {
+                return
+            }
+            for item in newItems {
+                let content = UNMutableNotificationContent()
+                content.title = "待审查任务"
+                content.subtitle = item.title.isEmpty ? "子任务待审查" : item.title
+                content.body = item.requirement.isEmpty ? "流水线有新的待审查任务" : item.requirement
+                content.sound = .default
+                let identifier = "pending-review-(item.id)"
+                    .replacingOccurrences(of: "/", with: "-")
+                let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+                try? await center.add(request)
+            }
+        } catch {
+            presentError(error, fallback: "加载待审查任务失败")
+        }
+    }
+
+    func copyReviewPacket(_ item: PendingReviewItem) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.reviewPacket, forType: .string)
+        showToast("已复制审查包")
+    }
+
+    func sendReviewPacketToPlanner(_ item: PendingReviewItem) async {
+        let chat: MasterChat?
+        if let selectedChat {
+            chat = selectedChat
+        } else {
+            chat = await createChat(
+                brain: "antigravity",
+                title: "Planner 审查交接",
+                workspacePath: selectedWorkspace.isEmpty ? nil : selectedWorkspace
+            )
+        }
+        guard let chat else {
+            return
+        }
+        selectedTab = .cliDirect
+        cliSubMode = .chat
+        await sendChatMessage(chatId: chat.id, content: item.reviewPacket, subdir: selectedWorkspace)
+        showPendingReviewsSheet = false
+        showToast("已送入 Planner 对话")
+    }
+
+    func submitReviewDecision(_ item: PendingReviewItem, decision: String, feedback: String = "") async {
+        do {
+            _ = try await requestJSON(
+                path: "/api/pipelines/\(pathComponent(item.pipelineId))/subtasks/\(pathComponent(item.subtaskId))/review",
+                method: "POST",
+                body: [
+                    "decision": decision,
+                    "feedback": feedback,
+                    "reviewer_slot": "mac-antigravity"
+                ]
+            )
+            await refreshPendingReviews()
+            await refreshState()
+            showToast(decision.uppercased() == "PASS" ? "审查已通过" : "已打回审查任务")
+        } catch {
+            presentError(error, fallback: "提交审查结果失败")
+        }
     }
 
     private func refreshState() async {

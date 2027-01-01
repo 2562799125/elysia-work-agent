@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v2.00"
+    static let displayName = "elysia work agent v2.01"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "2.00"
-    static let build = "6"
-    static let tag = "v2.00"
-    static let versionBadge = "v2.00"
+    static let shortVersion = "2.01"
+    static let build = "7"
+    static let tag = "v2.01"
+    static let versionBadge = "v2.01"
     static let versionLabel = versionBadge
 }
 
@@ -782,6 +782,76 @@ struct PipelineItem: Identifiable, Hashable {
             subtaskCount: jsonInt(json, "subtask_count", "subtasks_count", default: 0),
             createdAt: jsonTimestamp(json, "created_at"),
             updatedAt: jsonTimestamp(json, "updated_at")
+        )
+    }
+}
+
+struct PendingReviewItem: Identifiable, Hashable {
+    let id: String
+    let pipelineId: String
+    let pipelineStatus: String
+    let requirement: String
+    let subtaskId: String
+    let title: String
+    let description: String
+    let acceptance: String
+    let coderSlotId: String
+    let diff: String
+    let testOutput: String
+    let attempt: Int
+    let reviewPacket: String
+
+    init(
+        id: String,
+        pipelineId: String,
+        pipelineStatus: String,
+        requirement: String,
+        subtaskId: String,
+        title: String,
+        description: String,
+        acceptance: String,
+        coderSlotId: String,
+        diff: String,
+        testOutput: String,
+        attempt: Int,
+        reviewPacket: String
+    ) {
+        self.id = id
+        self.pipelineId = pipelineId
+        self.pipelineStatus = pipelineStatus
+        self.requirement = requirement
+        self.subtaskId = subtaskId
+        self.title = title
+        self.description = description
+        self.acceptance = acceptance
+        self.coderSlotId = coderSlotId
+        self.diff = diff
+        self.testOutput = testOutput
+        self.attempt = attempt
+        self.reviewPacket = reviewPacket
+    }
+
+    init?(dict: [String: Any]) {
+        let resolvedID = jsonString(dict, "id")
+        let resolvedPipelineID = jsonString(dict, "pipeline_id")
+        let resolvedSubtaskID = jsonString(dict, "subtask_id")
+        guard !resolvedID.isEmpty, !resolvedPipelineID.isEmpty, !resolvedSubtaskID.isEmpty else {
+            return nil
+        }
+        self.init(
+            id: resolvedID,
+            pipelineId: resolvedPipelineID,
+            pipelineStatus: jsonString(dict, "pipeline_status"),
+            requirement: jsonString(dict, "requirement"),
+            subtaskId: resolvedSubtaskID,
+            title: jsonString(dict, "title"),
+            description: jsonString(dict, "description"),
+            acceptance: jsonString(dict, "acceptance"),
+            coderSlotId: jsonString(dict, "coder_slot_id", "assigned_slot"),
+            diff: jsonString(dict, "diff"),
+            testOutput: jsonString(dict, "test_output"),
+            attempt: jsonInt(dict, "attempt", "round"),
+            reviewPacket: jsonString(dict, "review_packet")
         )
     }
 }

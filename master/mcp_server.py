@@ -26,6 +26,7 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "run_slot_command", "description": "向指定 Worker 槽位下发一条命令", "inputSchema": {"type": "object", "required": ["slot_id", "command"], "properties": {"slot_id": {"type": "string"}, "command": {"type": "string"}, "subdir": {"type": "string"}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600}}}},
     {"name": "start_pipeline", "description": "发起 Planner/Coder/Reviewer 协同流水线", "inputSchema": {"type": "object", "required": ["requirement", "repo_path"], "properties": {"requirement": {"type": "string"}, "repo_path": {"type": "string"}, "test_command": {"type": "string"}, "target_slots": {"type": "array", "items": {"type": "string"}}, "model": {"type": "string"}, "agent_backend": {"type": "string"}, "planner_mode": {"type": "string", "enum": ["", "external"]}, "reviewer_mode": {"type": "string", "enum": ["", "external"]}, "require_approval": {"type": "boolean"}}}},
     {"name": "get_pipeline_status", "description": "查看流水线、子任务、日志和审查意见", "inputSchema": {"type": "object", "required": ["pipeline_id"], "properties": {"pipeline_id": {"type": "string"}}}},
+    {"name": "list_pending_reviews", "description": "读取全部等待 Reviewer 审查的任务与审查包", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "post_pipeline_message", "description": "向流水线 Agent 群聊发送一条消息", "inputSchema": {"type": "object", "required": ["pipeline_id", "content"], "properties": {"pipeline_id": {"type": "string"}, "content": {"type": "string"}, "sender_role": {"type": "string"}, "sender_slot": {"type": "string"}, "target_slot": {"type": "string"}, "subtask_id": {"type": "string"}}}},
     {"name": "submit_plan", "description": "由外部 Planner 提交流水线子任务规划", "inputSchema": {"type": "object", "required": ["pipeline_id", "subtasks"], "properties": {"pipeline_id": {"type": "string"}, "subtasks": {"type": "array"}, "planner_slot": {"type": "string"}}}},
     {"name": "submit_review", "description": "由外部 Reviewer 提交子任务 PASS 或 REJECT 审查结果", "inputSchema": {"type": "object", "required": ["pipeline_id", "subtask_id", "decision"], "properties": {"pipeline_id": {"type": "string"}, "subtask_id": {"type": "string"}, "decision": {"type": "string", "enum": ["PASS", "REJECT"]}, "feedback": {"type": "string"}, "reviewer_slot": {"type": "string"}}}},
@@ -102,6 +103,8 @@ class MCPBridge:
             if not pipeline_id:
                 raise ValueError("pipeline_id is required")
             return self._request("GET", f"/api/pipelines/{quote(pipeline_id, safe='')}")
+        if name == "list_pending_reviews":
+            return self._request("GET", "/api/reviews/pending")
         if name == "post_pipeline_message":
             pipeline_id = str(arguments.get("pipeline_id", ""))
             content = str(arguments.get("content", "")).strip()

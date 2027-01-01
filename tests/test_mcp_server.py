@@ -25,6 +25,8 @@ class FakeClient:
         self.calls.append((method, path, kwargs))
         if path == "/api/state":
             return FakeResponse({"slots": [{"slot_id": "mac-1"}], "approvals": []})
+        if path == "/api/reviews/pending":
+            return FakeResponse({"count": 0, "reviews": []})
         if path.startswith("/api/slots/"):
             return FakeResponse({"task_id": "t-1", "status": "running"})
         if path.startswith("/api/tasks/"):
@@ -54,12 +56,13 @@ class MCPTests(unittest.TestCase):
         self.assertIn("serverInfo", self.bridge.dispatch("initialize", {}))
         tools = self.bridge.dispatch("tools/list", {})["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "list_slots", "list_plugins", "slot_health", "run_slot_command", "start_pipeline", "get_pipeline_status", "post_pipeline_message", "submit_plan", "submit_review", "resolve_approval", "sync_worker", "get_task_status", "tail_slot_logs", "get_task_diff", "cancel_task",
+            "list_slots", "list_plugins", "slot_health", "run_slot_command", "start_pipeline", "get_pipeline_status", "list_pending_reviews", "post_pipeline_message", "submit_plan", "submit_review", "resolve_approval", "sync_worker", "get_task_status", "tail_slot_logs", "get_task_diff", "cancel_task",
         })
         self.assertEqual(self.bridge.call_tool("list_slots", {})["slots"][0]["slot_id"], "mac-1")
         self.bridge.call_tool("run_slot_command", {"slot_id": "mac/1", "command": "pytest", "subdir": "src"})
         self.bridge.call_tool("start_pipeline", {"requirement": "add tests", "repo_path": ".", "agent_backend": "cli:codex"})
         self.bridge.call_tool("get_pipeline_status", {"pipeline_id": "p/1"})
+        self.bridge.call_tool("list_pending_reviews", {})
         self.bridge.call_tool("post_pipeline_message", {"pipeline_id": "p/1", "content": "hello"})
         self.bridge.call_tool("submit_plan", {"pipeline_id": "p/1", "subtasks": [{"title": "x"}]})
         self.bridge.call_tool("submit_review", {"pipeline_id": "p/1", "subtask_id": "s/1", "decision": "PASS"})
@@ -71,6 +74,7 @@ class MCPTests(unittest.TestCase):
         paths = [call[1] for call in self.client.calls]
         self.assertIn("/api/slots/mac%2F1/command", paths)
         self.assertIn("/api/pipelines/p%2F1", paths)
+        self.assertIn("/api/reviews/pending", paths)
         self.assertIn("/api/approvals/s%2F1", paths)
         self.assertIn("/api/tasks/t%2F1", paths)
         self.assertIn("/api/slots/mac%2F1/logs?limit=25", paths)

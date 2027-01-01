@@ -43,6 +43,9 @@ struct ContentView: View {
         .sheet(isPresented: $store.showCommandPalette) {
             CommandPaletteSheet(store: store)
         }
+        .sheet(isPresented: $store.showPendingReviewsSheet) {
+            PendingReviewsSheet(store: store)
+        }
     }
 
     // MARK: - Sidebar
@@ -53,6 +56,35 @@ struct ContentView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
+                    if !store.pendingReviews.isEmpty {
+                        Button {
+                            store.showPendingReviewsSheet = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .foregroundStyle(StarryTheme.amber)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("待审查 (\(store.pendingReviews.count))")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("点击交接 Planner")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(StarryTheme.textSecondary)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(StarryTheme.amber)
+                            }
+                            .foregroundStyle(StarryTheme.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(StarryTheme.amberSoft)
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.amber.opacity(0.45)))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     switch store.selectedTab {
                     case .cliDirect:
                         sidebarSection(
@@ -400,6 +432,16 @@ struct ContentView: View {
                 }
 
                 Spacer()
+
+                if !store.pendingReviews.isEmpty {
+                    Button {
+                        store.showPendingReviewsSheet = true
+                    } label: {
+                        Label("待审查 (\(store.pendingReviews.count))", systemImage: "checkmark.seal.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.amber)
+                }
 
                 Button {
                     Task {

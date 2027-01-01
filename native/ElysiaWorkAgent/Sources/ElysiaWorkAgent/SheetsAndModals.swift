@@ -812,6 +812,154 @@ struct CommandPaletteSheet: View {
     }
 }
 
+// MARK: - Pending review handoff sheet
+
+struct PendingReviewsSheet: View {
+    @ObservedObject var store: WorkbenchStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("待审查任务")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                    Text("复制审查包或交接给 Planner 后，再提交审查结论。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                }
+                Spacer()
+                Button("关闭") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+
+            if store.pendingReviews.isEmpty {
+                ContentUnavailableView("暂无待审查任务", systemImage: "checkmark.seal", description: Text("新的 waiting_review 任务会出现在这里。"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(store.pendingReviews) { item in
+                            PendingReviewCard(store: store, item: item)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 640, height: 560)
+        .background(StarryTheme.bg)
+    }
+}
+
+private struct PendingReviewCard: View {
+    @ObservedObject var store: WorkbenchStore
+    let item: PendingReviewItem
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(StarryTheme.amber)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title.isEmpty ? item.subtaskId : item.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                    Text(item.requirement.isEmpty ? "未提供流水线需求" : item.requirement)
+                        .font(.system(size: 11))
+                        .foregroundStyle(StarryTheme.textSecondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Text(item.coderSlotId.isEmpty ? "Coder 未标注" : item.coderSlotId)
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(StarryTheme.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(StarryTheme.accentSoft)
+                    .clipShape(Capsule())
+            }
+
+            if !item.description.isEmpty {
+                Text(item.description)
+                    .font(.system(size: 11))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                    .lineLimit(3)
+            }
+
+            detailBlock(title: "预写审查清单", text: item.acceptance.isEmpty ? "未提供" : item.acceptance, monospaced: false)
+
+            DisclosureGroup("测试结果与 Diff 预览", isExpanded: $showDetails) {
+                VStack(alignment: .leading, spacing: 7) {
+                    detailBlock(title: "测试结果", text: item.testOutput.isEmpty ? "未提供" : item.testOutput, monospaced: true)
+                    detailBlock(title: "Diff", text: item.diff.isEmpty ? "未提供" : item.diff, monospaced: true)
+                }
+                .padding(.top, 5)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(StarryTheme.textSecondary)
+
+            HStack(spacing: 8) {
+                Button("复制审查包") {
+                    store.copyReviewPacket(item)
+                }
+                .buttonStyle(.bordered)
+
+                Button("送入 Planner 对话") {
+                    Task {
+                        await store.sendReviewPacketToPlanner(item)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.accent)
+
+                Spacer(minLength: 0)
+
+                Button("打回（REJECT）") {
+                    Task {
+                        await store.submitReviewDecision(item, decision: "REJECT")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(StarryTheme.rose)
+
+                Button("通过（PASS）") {
+                    Task {
+                        await store.submitReviewDecision(item, decision: "PASS")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.green)
+            }
+        }
+        .padding(12)
+        .background(StarryTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(StarryTheme.borderStrong))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private func detailBlock(title: String, text: String, monospaced: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(StarryTheme.textMuted)
+            Text(text)
+                .font(.system(size: 10, design: monospaced ? .monospaced : .default))
+                .foregroundStyle(StarryTheme.textSecondary)
+                .textSelection(.enabled)
+                .lineLimit(monospaced ? 8 : 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(8)
+        .background(StarryTheme.sidebarBg.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
 // MARK: - Settings
 
 struct SettingsView: View {
