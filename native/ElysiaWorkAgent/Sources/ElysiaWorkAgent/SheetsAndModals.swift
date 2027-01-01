@@ -984,6 +984,10 @@ struct SettingsView: View {
     @State private var newCliLabel = ""
     @State private var newCliIsolated = true
     @State private var newCliSharesGui = false
+    @State private var newCliEndpointKind = "cli"
+    @State private var newCliAccountSource = "official"
+    @State private var newCliRelayUrl = ""
+    @State private var accountKindFilter = "all"
     @State private var addingCliAccount = false
 
     // Add API provider state
@@ -1125,6 +1129,14 @@ struct SettingsView: View {
                         .foregroundStyle(StarryTheme.textSecondary)
                 }
                 Spacer()
+                Picker("类型筛选", selection: $accountKindFilter) {
+                    Text("全部").tag("all")
+                    Text("Agent GUI 端").tag("gui")
+                    Text("Agent CLI 端").tag("cli")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 260)
+
                 Button {
                     Task { await store.refreshCliAccounts() }
                 } label: {
@@ -1141,7 +1153,7 @@ struct SettingsView: View {
                     .padding(.vertical, 8)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(store.cliAccounts) { account in
+                    ForEach(store.cliAccounts.filter { accountKindFilter == "all" || $0.endpointKind == accountKindFilter }) { account in
                         cliAccountCard(account)
                     }
                 }
@@ -1166,6 +1178,29 @@ struct SettingsView: View {
                         .textFieldStyle(.roundedBorder)
                 }
 
+                HStack(spacing: 10) {
+                    Picker("类型", selection: $newCliEndpointKind) {
+                        Text("Agent CLI 端").tag("cli")
+                        Text("Agent GUI 端").tag("gui")
+                    }
+                    .onChange(of: newCliEndpointKind) { _, value in
+                        if value == "gui" {
+                            newCliSharesGui = true
+                        } else {
+                            newCliIsolated = true
+                        }
+                    }
+
+                    Picker("来源", selection: $newCliAccountSource) {
+                        Text("官方账号").tag("official")
+                        Text("中转站").tag("relay")
+                    }
+                    if newCliAccountSource == "relay" {
+                        TextField("中转站地址（可选）", text: $newCliRelayUrl)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+
                 HStack(spacing: 16) {
                     Toggle("创建独立隔离配置目录（推荐，支持同平台多账号）", isOn: $newCliIsolated)
                         .font(.system(size: 11))
@@ -1186,7 +1221,10 @@ struct SettingsView: View {
                                 label: label,
                                 isolated: newCliIsolated,
                                 sharesGuiAccount: newCliSharesGui,
-                                guiAppName: newCliSharesGui ? guiApp : ""
+                                guiAppName: newCliSharesGui ? guiApp : "",
+                                endpointKind: newCliEndpointKind,
+                                accountSource: newCliAccountSource,
+                                relayUrl: newCliRelayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                             )
                             addingCliAccount = false
                             if ok {
@@ -1218,6 +1256,8 @@ struct SettingsView: View {
                     .foregroundStyle(StarryTheme.textPrimary)
 
                 statusTag(account.platformTitle, color: StarryTheme.accent, bg: StarryTheme.accentSoft)
+                statusTag(account.sourceTitle, color: StarryTheme.green, bg: StarryTheme.greenSoft)
+                statusTag(account.kindTitle, color: StarryTheme.accent, bg: StarryTheme.accentSoft)
 
                 if account.isActive {
                     statusTag("当前启用", color: StarryTheme.green, bg: StarryTheme.greenSoft)
@@ -1250,6 +1290,13 @@ struct SettingsView: View {
                 Spacer()
             }
 
+            if account.accountSource == "relay", !account.relayUrl.isEmpty {
+                Text("中转站地址：\(account.relayUrl)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                    .lineLimit(1)
+            }
+
             if !account.lockReason.isEmpty {
                 HStack(spacing: 8) {
                     Text(account.lockReason)
@@ -1280,6 +1327,24 @@ struct SettingsView: View {
                 .toggleStyle(.checkbox)
 
                 Spacer()
+
+                if account.endpointKind == "gui" {
+                    Button("打开桌面软件") {
+                        if let appKey = guiAppKey(for: account.platform) {
+                            Task { await store.openLocalApp(appKey) }
+                        }
+                    }
+                    .font(.system(size: 11))
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.accent)
+                } else {
+                    Button("打开对应终端") {
+                        Task { await store.launchCliAccountTerminal(id: account.id) }
+                    }
+                    .font(.system(size: 11))
+                    .buttonStyle(.borderedProminent)
+                    .tint(StarryTheme.accent)
+                }
 
                 Button("终端登录") {
                     Task { await store.loginCliAccount(id: account.id) }

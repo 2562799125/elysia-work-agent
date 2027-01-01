@@ -56,6 +56,34 @@ def test_cli_accounts_crud_and_activation(tmp_path, monkeypatch):
     assert after[0]["is_active"] is True
 
 
+def test_cli_account_endpoint_fields_and_terminal_mutex(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "endpoint.db")
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    client = _client(tmp_path)
+    headers = {"Authorization": "Bearer test-token-cli-accounts"}
+    gui = client.post("/api/cli-accounts", headers=headers, json={
+        "platform": "codex", "label": "GUI official", "endpoint_kind": "gui", "account_source": "official",
+    })
+    assert gui.status_code == 200
+    assert gui.json()["account"]["endpoint_kind"] == "gui"
+    relay = client.post("/api/cli-accounts", headers=headers, json={
+        "platform": "codex", "label": "CLI relay", "endpoint_kind": "cli", "account_source": "relay",
+        "relay_url": "https://relay.example.com", "shares_gui_account": True,
+    })
+    assert relay.status_code == 200
+    relay_account = relay.json()["account"]
+    assert relay_account["account_source"] == "relay"
+    assert relay_account["relay_url"] == "https://relay.example.com"
+    updated = client.put(f"/api/cli-accounts/{relay_account['id']}", headers=headers, json={"endpoint_kind": "gui", "account_source": "official", "relay_url": ""})
+    assert updated.status_code == 200
+    assert updated.json()["account"]["endpoint_kind"] == "gui"
+    assert client.post("/api/cli-accounts", headers=headers, json={"platform": "codex", "label": "bad", "endpoint_kind": "web"}).status_code == 400
+    assert client.put(f"/api/cli-accounts/{relay_account['id']}", headers=headers, json={"account_source": "bad"}).status_code == 400
+    with patch.object(main, "_is_gui_app_running", return_value=True), patch.object(main.sys, "platform", "darwin"):
+        blocked = client.post(f"/api/cli-accounts/{relay_account['id']}/launch-terminal", headers=headers)
+    assert blocked.status_code == 409
+
+
 def test_cli_gui_mutex_blocks_when_same_account(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "mutex.db")
     client = _client(tmp_path)

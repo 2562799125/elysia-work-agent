@@ -182,6 +182,9 @@ class Database:
                     id TEXT PRIMARY KEY,
                     platform TEXT NOT NULL,
                     label TEXT NOT NULL,
+                    endpoint_kind TEXT NOT NULL DEFAULT 'cli',
+                    account_source TEXT NOT NULL DEFAULT 'official',
+                    relay_url TEXT NOT NULL DEFAULT '',
                     profile_dir TEXT NOT NULL DEFAULT '',
                     shares_gui_account INTEGER NOT NULL DEFAULT 1,
                     gui_app_name TEXT NOT NULL DEFAULT '',
@@ -219,6 +222,14 @@ class Database:
             task_columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             if "result" not in task_columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN result TEXT")
+            cli_account_columns = {row[1] for row in conn.execute("PRAGMA table_info(cli_accounts)").fetchall()}
+            for column, definition in (
+                ("endpoint_kind", "TEXT NOT NULL DEFAULT 'cli'"),
+                ("account_source", "TEXT NOT NULL DEFAULT 'official'"),
+                ("relay_url", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in cli_account_columns:
+                    conn.execute(f"ALTER TABLE cli_accounts ADD COLUMN {column} {definition}")
             # Version 1 imports legacy keys once. Deleting the final provider
             # from the UI must not resurrect credentials on the next restart.
             if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -893,6 +904,9 @@ class Database:
         gui_app_name: str = "",
         is_active: bool = False,
         account_id: str | None = None,
+        endpoint_kind: str = "cli",
+        account_source: str = "official",
+        relay_url: str = "",
     ) -> dict[str, Any]:
         plat = str(platform or "").strip().lower()
         aid = str(account_id or f"cli-{plat}-{uuid.uuid4().hex[:8]}").strip()
@@ -903,21 +917,24 @@ class Database:
             if active_flag:
                 conn.execute("UPDATE cli_accounts SET is_active=0 WHERE platform=?", (plat,))
             conn.execute(
-                "INSERT INTO cli_accounts(id,platform,label,profile_dir,shares_gui_account,gui_app_name,is_active,calls,failures,last_error,last_used_at,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,0,0,'',NULL,?,?)",
-                (aid, plat, str(label).strip() or aid, str(profile_dir or "").strip(),
+                "INSERT INTO cli_accounts(id,platform,label,endpoint_kind,account_source,relay_url,profile_dir,shares_gui_account,gui_app_name,is_active,calls,failures,last_error,last_used_at,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?, ?,0,0,'',NULL,?,?)",
+                (aid, plat, str(label).strip() or aid, str(endpoint_kind or "cli").strip().lower(),
+                 str(account_source or "official").strip().lower(), str(relay_url or "").strip(), str(profile_dir or "").strip(),
                  int(bool(shares_gui_account)), str(gui_app_name or "").strip(), active_flag, now, now),
             )
         return self.get_cli_account(aid)  # type: ignore[return-value]
 
     def update_cli_account(self, account_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active"}
+        allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active", "endpoint_kind", "account_source", "relay_url"}
         vals: dict[str, Any] = {}
         for k, v in fields.items():
             if k not in allowed:
                 continue
             if k in {"shares_gui_account", "is_active"}:
                 vals[k] = int(bool(v))
+            elif k in {"endpoint_kind", "account_source"}:
+                vals[k] = str(v or "").strip().lower()
             else:
                 vals[k] = str(v or "").strip()
         if not vals:

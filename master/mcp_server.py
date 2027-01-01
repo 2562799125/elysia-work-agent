@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import time
 from typing import Any, BinaryIO
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -48,7 +50,14 @@ class MCPBridge:
         self.client.close()
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        response = self.client.request(method, path, **kwargs)
+        try:
+            response = self.client.request(method, path, **kwargs)
+        except httpx.ConnectError:
+            if _is_loopback_master_url(self.base_url):
+                _ensure_local_master_started(self.base_url)
+                response = self.client.request(method, path, **kwargs)
+            else:
+                raise
         if response.status_code >= 400:
             try:
                 detail = response.json()
@@ -56,6 +65,7 @@ class MCPBridge:
                 detail = response.text
             raise RuntimeError(f"Master HTTP {response.status_code}: {detail}")
         return response.json()
+
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         if name == "list_slots":
@@ -176,6 +186,38 @@ class MCPBridge:
             value = self.call_tool(str(params.get("name", "")), dict(params.get("arguments") or {}))
             return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, indent=2)}], "structuredContent": value, "isError": False}
         raise ValueError(f"method not found: {method}")
+
+def _is_loopback_master_url(base_url: str) -> bool:
+    try:
+        return (urlsplit(base_url).hostname or "").lower() in {"127.0.0.1", "localhost"}
+    except ValueError:
+        return False
+
+
+def _ensure_local_master_started(base_url: str) -> None:
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    start_script = os.path.join(root, "start_local.py")
+    python = os.path.join(root, ".venv", "bin", "python")
+    if not os.path.isfile(python):
+        python = sys.executable
+    subprocess.Popen(
+        [python, start_script],
+        cwd=root,
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 15.0
+    health_url = base_url.rstrip("/") + "/api/health"
+    while time.monotonic() < deadline:
+        try:
+            response = httpx.get(health_url, headers={"Authorization": f"Bearer {HUB_TOKEN}"}, timeout=1.0, trust_env=False)
+            if response.status_code < 400:
+                return
+        except (httpx.HTTPError, OSError):
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("local Master did not become healthy within 15 seconds")
 
 
 def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:

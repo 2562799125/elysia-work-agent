@@ -202,9 +202,30 @@ private final class JSONDictBox: @unchecked Sendable {
         selectedSlotId = slotId
         selectedTab = .cliDirect
         cliSubMode = .terminal
+        if ptyStates[slotId]?.status != "running" {
+            Task {
+                await startPty(
+                    slotId: slotId,
+                    backend: slot.matchingTerminalBackend ?? (slot.ptyShell ? "shell" : slot.backend),
+                    subdir: selectedChat?.workspacePath ?? selectedWorkspace,
+                    useWorktree: false
+                )
+            }
+        }
     }
 
     // MARK: - Backend lifecycle
+
+    func ensureBackendRunning() async -> Bool {
+        if connectionState == .connected {
+            return true
+        }
+        guard autoStartBackend else {
+            return false
+        }
+        await bootstrap()
+        return connectionState == .connected
+    }
 
     func bootstrap() async {
         loadEnv()
@@ -1287,6 +1308,9 @@ private final class JSONDictBox: @unchecked Sendable {
     // MARK: - PTY actions
 
     func startPty(slotId: String, backend: String, subdir: String, useWorktree: Bool) async {
+        if (ptyBuffers[slotId] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ptyBuffers[slotId] = "正在启动 \(backend) 终端...\n"
+        }
         let body: [String: Any] = [
             "backend": backend,
             "subdir": subdir,
@@ -1299,7 +1323,6 @@ private final class JSONDictBox: @unchecked Sendable {
             if let stateDictionary = response["pty_state"] as? [String: Any], let state = PtySlotState(json: stateDictionary) {
                 ptyStates[slotId] = state
             }
-            ptyBuffers[slotId, default: ""] = ""
         } catch {
             presentError(error, fallback: "启动终端失败")
         }
@@ -1379,7 +1402,16 @@ private final class JSONDictBox: @unchecked Sendable {
         }
     }
 
-    func createCliAccount(platform: String, label: String, isolated: Bool, sharesGuiAccount: Bool, guiAppName: String) async -> Bool {
+    func createCliAccount(
+        platform: String,
+        label: String,
+        isolated: Bool,
+        sharesGuiAccount: Bool,
+        guiAppName: String,
+        endpointKind: String = "cli",
+        accountSource: String = "official",
+        relayUrl: String = ""
+    ) async -> Bool {
         do {
             _ = try await requestJSON(
                 path: "/api/cli-accounts",
@@ -1390,6 +1422,9 @@ private final class JSONDictBox: @unchecked Sendable {
                     "isolated": isolated,
                     "shares_gui_account": sharesGuiAccount,
                     "gui_app_name": guiAppName,
+                    "endpoint_kind": endpointKind,
+                    "account_source": accountSource,
+                    "relay_url": relayUrl,
                 ]
             )
             await refreshCliAccounts()
@@ -1398,6 +1433,17 @@ private final class JSONDictBox: @unchecked Sendable {
         } catch {
             presentError(error, fallback: "添加 CLI 账号失败")
             return false
+        }
+    }
+
+    func launchCliAccountTerminal(id: String) async {
+        do {
+            _ = try await requestJSON(
+                path: "/api/cli-accounts/\(pathComponent(id))/launch-terminal",
+                method: "POST"
+            )
+        } catch {
+            presentError(error, fallback: "打开账号终端失败")
         }
     }
 

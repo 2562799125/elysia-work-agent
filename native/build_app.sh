@@ -3,9 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-OUT_APP="${OUT_APP:-/Applications/elysia work agent v2.02.app}"
+OUT_APP="${OUT_APP:-/Applications/elysia work agent v2.03.app}"
 BUILD_DIR="$SCRIPT_DIR/build"
-STAGING_APP="$BUILD_DIR/elysia work agent v2.02.app"
+STAGING_APP="$BUILD_DIR/elysia work agent v2.03.app"
 SOURCE_IMAGE="$SCRIPT_DIR/assets/app_icon_source.jpg"
 ICON_PNG="$BUILD_DIR/app_icon_1024.png"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
@@ -140,9 +140,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>elysia work agent v2.02</string>
+    <string>elysia work agent v2.03</string>
     <key>CFBundleDisplayName</key>
-    <string>elysia work agent v2.02</string>
+    <string>elysia work agent v2.03</string>
     <key>CFBundleExecutable</key>
     <string>ElysiaWorkAgent</string>
     <key>CFBundleIdentifier</key>
@@ -150,9 +150,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.02</string>
+    <string>2.03</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
@@ -178,5 +178,5 @@ codesign --force --deep --sign - "$OUT_APP"
 codesign --verify --deep --strict "$OUT_APP"
 
 printf 'Built %s\n' "$OUT_APP"
-printf 'Version: %s / %s\n' 'v2.02' '2.02 (build 8)'
+printf 'Version: %s / %s\n' 'v2.03' '2.03 (build 9)'
 printf 'Repository root: %s\n' "$REPO_ROOT"

@@ -27,6 +27,9 @@ struct DuoView: View {
         .background(StarryTheme.bg)
         .onAppear {
             ensureDuoSelection()
+            if store.connectionState != .connected {
+                Task { _ = await store.ensureBackendRunning() }
+            }
         }
         .onChange(of: store.defaultPlanner) { _, _ in
             ensureDuoSelection()
@@ -679,13 +682,39 @@ struct PtyTerminalView: View {
                 terminalToolbar(slot)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Text(stripAnsi(store.ptyBuffers[slot.slotId] ?? ""))
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(StarryTheme.terminalText)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
-                            .id("terminal-output")
+                        let terminalOutput = stripAnsi(store.ptyBuffers[slot.slotId] ?? "")
+                        if terminalOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let isRunning = store.ptyStates[slot.slotId]?.status == "running"
+                            VStack(spacing: 10) {
+                                if isRunning {
+                                    ProgressView()
+                                    Text("等待终端输出…")
+                                } else {
+                                    Text("终端未启动")
+                                    Button("启动终端") {
+                                        Task {
+                                            await store.startPty(
+                                                slotId: slot.slotId,
+                                                backend: terminalBackend(slot),
+                                                subdir: subdir,
+                                                useWorktree: useWorktree
+                                            )
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                }
+                            }
+                            .foregroundStyle(StarryTheme.textSecondary)
+                            .frame(maxWidth: .infinity, minHeight: 260)
+                        } else {
+                            Text(terminalOutput)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(StarryTheme.terminalText)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                        }
+                        Color.clear.frame(height: 1).id("terminal-output")
                     }
                     .background(StarryTheme.terminalBg)
                     .clipShape(RoundedRectangle(cornerRadius: 10))

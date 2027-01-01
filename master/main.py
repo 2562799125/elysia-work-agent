@@ -1045,6 +1045,7 @@ async def index() -> FileResponse:
 
 
 @app.get("/health", dependencies=[Depends(require_token)])
+@app.get("/api/health", dependencies=[Depends(require_token)])
 async def health() -> dict[str, Any]:
     return {"ok": True, "service": "master", "slots": len(state.slots)}
 
@@ -2138,6 +2139,31 @@ async def install_protocol_skill(payload: dict[str, Any], request: Request) -> d
     return result
 CLI_ACCOUNT_PLATFORMS = {"agy", "codex", "claude", "gemini", "codebuddy"}
 DEFAULT_GUI_APPS = {"agy": "Antigravity", "codex": "Codex", "gemini": "Gemini"}
+ALLOWED_ENDPOINT_KINDS = {"gui", "cli"}
+ALLOWED_ACCOUNT_SOURCES = {"official", "relay"}
+
+
+def _cli_account_fields(payload: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for name, allowed, default in (
+        ("endpoint_kind", ALLOWED_ENDPOINT_KINDS, "cli"),
+        ("account_source", ALLOWED_ACCOUNT_SOURCES, "official"),
+    ):
+        if name not in payload and partial:
+            continue
+        value = str(payload.get(name, default) or "").strip().lower()
+        if value not in allowed:
+            raise HTTPException(400, f"{name} must be one of {sorted(allowed)}")
+        fields[name] = value
+    if "relay_url" in payload or not partial:
+        value = payload.get("relay_url", "")
+        if not isinstance(value, str):
+            raise HTTPException(400, "relay_url must be a valid string")
+        value = value.strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise HTTPException(400, "relay_url must be a valid string")
+        fields["relay_url"] = value
+    return fields
 
 
 def _effective_profile_home(profile_dir: str) -> Path:
@@ -2273,6 +2299,7 @@ async def create_cli_account(payload: dict[str, Any], request: Request) -> dict[
         profile_dir = str(profile_path)
     shares_gui = bool(payload.get("shares_gui_account", not isolated))
     gui_app = str(payload.get("gui_app_name") or (DEFAULT_GUI_APPS.get(platform, "") if shares_gui else "")).strip()
+    account_fields = _cli_account_fields(payload)
     row = state.db.create_cli_account(
         platform=platform,
         label=label,
@@ -2280,6 +2307,7 @@ async def create_cli_account(payload: dict[str, Any], request: Request) -> dict[
         shares_gui_account=shares_gui,
         gui_app_name=gui_app,
         is_active=bool(payload.get("is_active", False)),
+        **account_fields,
     )
     state.db.audit("cli_account_create", task_id=row["id"], detail=f"{platform}:{label}", operator=plugin_operator(request))
     return {"account": _enrich_cli_account(row)}
@@ -2287,10 +2315,52 @@ async def create_cli_account(payload: dict[str, Any], request: Request) -> dict[
 
 @app.put("/api/cli-accounts/{account_id}", dependencies=[Depends(require_token)])
 async def update_cli_account(account_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    updated = state.db.update_cli_account(account_id, **payload)
+    account_fields = _cli_account_fields(payload, partial=True)
+    allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active"}
+    account_fields.update({key: value for key, value in payload.items() if key in allowed})
+    updated = state.db.update_cli_account(account_id, **account_fields)
     if not updated:
         raise HTTPException(404, "cli account not found")
     return {"account": _enrich_cli_account(updated)}
+
+
+@app.post("/api/cli-accounts/{account_id}/launch-terminal", dependencies=[Depends(require_token)])
+async def launch_cli_account_terminal(account_id: str, request: Request) -> dict[str, Any]:
+    account = state.db.get_cli_account(account_id)
+    if not account:
+        raise HTTPException(404, "cli account not found")
+    if sys.platform != "darwin":
+        raise HTTPException(501, "仅支持在 macOS 主控机上打开终端")
+    allowed, reason = _check_cli_account_lock(str(account.get("platform") or ""), account)
+    if not allowed:
+        raise HTTPException(409, reason)
+    plat = str(account.get("platform") or "").strip().lower()
+    cmd_name = {"agy": "agy", "codex": "codex", "claude": "claude", "gemini": "gemini", "codebuddy": "codebuddy"}.get(plat, plat)
+    profile_dir = str(account.get("profile_dir") or "").strip()
+    if profile_dir:
+        home = Path(profile_dir).expanduser()
+        home.mkdir(parents=True, exist_ok=True)
+        shell_cmd = f"export HOME={shlex.quote(str(home))}"
+        if plat == "codex":
+            codex_home = home / ".codex"
+            codex_home.mkdir(parents=True, exist_ok=True)
+            shell_cmd += f" CODEX_HOME={shlex.quote(str(codex_home))}"
+        shell_cmd += f" && {cmd_name}"
+    else:
+        shell_cmd = cmd_name
+    relay_url = str(account.get("relay_url") or "").strip()
+    if account.get("account_source") == "relay" and relay_url:
+        shell_cmd += f"; echo {shlex.quote('Relay: ' + relay_url)}"
+    script = f'tell application "Terminal" to do script {json.dumps(shell_cmd)}'
+    try:
+        proc = await asyncio.create_subprocess_exec("osascript", "-e", script)
+        code = await proc.wait()
+    except OSError as exc:
+        raise HTTPException(502, f"无法启动 macOS Terminal: {exc}") from None
+    if code:
+        raise HTTPException(502, "无法启动 macOS Terminal")
+    state.db.audit("cli_account_launch_terminal", task_id=account_id, detail=f"{plat}:{account.get('label', '')}", operator=plugin_operator(request))
+    return {"ok": True, "command": shell_cmd}
 
 
 @app.post("/api/cli-accounts/{account_id}/activate", dependencies=[Depends(require_token)])

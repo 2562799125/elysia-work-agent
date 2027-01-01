@@ -100,3 +100,20 @@ class MCPTests(unittest.TestCase):
     def test_unknown_tool_returns_json_rpc_error(self):
         with self.assertRaises(ValueError):
             self.bridge.call_tool("missing", {})
+
+    def test_local_master_autostart_only_for_loopback(self):
+        error = mcp_server.httpx.ConnectError("offline")
+        local = mcp_server.MCPBridge("http://127.0.0.1:8000", "token")
+        local.client.request = unittest.mock.Mock(side_effect=[error, FakeResponse({"ok": True})])
+        with patch.object(mcp_server, "_ensure_local_master_started") as ensure:
+            self.assertEqual(local._request("GET", "/api/health"), {"ok": True})
+            ensure.assert_called_once_with("http://127.0.0.1:8000")
+        local.close()
+
+        remote = mcp_server.MCPBridge("https://master.example.com", "token")
+        remote.client.request = unittest.mock.Mock(side_effect=error)
+        with patch.object(mcp_server, "_ensure_local_master_started") as ensure_remote:
+            with self.assertRaises(mcp_server.httpx.ConnectError):
+                remote._request("GET", "/api/health")
+            ensure_remote.assert_not_called()
+        remote.close()

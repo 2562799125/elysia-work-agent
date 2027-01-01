@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v2.02"
+    static let displayName = "elysia work agent v2.03"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "2.02"
-    static let build = "8"
-    static let tag = "v2.02"
-    static let versionBadge = "v2.02"
+    static let shortVersion = "2.03"
+    static let build = "9"
+    static let tag = "v2.03"
+    static let versionBadge = "v2.03"
     static let versionLabel = versionBadge
 }
 
@@ -1271,6 +1271,9 @@ extension Color {
 struct CliAccount: Identifiable, Hashable {
     let id: String
     let platform: String
+    let endpointKind: String
+    let accountSource: String
+    let relayUrl: String
     let label: String
     let profileDir: String
     let sharesGuiAccount: Bool
@@ -1289,6 +1292,9 @@ struct CliAccount: Identifiable, Hashable {
         guard let id = dict["id"] as? String, !id.isEmpty else { return nil }
         self.id = id
         self.platform = (dict["platform"] as? String) ?? "agy"
+        self.endpointKind = (dict["endpoint_kind"] as? String) ?? "cli"
+        self.accountSource = (dict["account_source"] as? String) ?? "official"
+        self.relayUrl = (dict["relay_url"] as? String) ?? ""
         self.label = (dict["label"] as? String) ?? id
         self.profileDir = (dict["profile_dir"] as? String) ?? ""
         self.sharesGuiAccount = (dict["shares_gui_account"] as? Bool) ?? true
@@ -1302,6 +1308,14 @@ struct CliAccount: Identifiable, Hashable {
         self.cliLocked = (dict["cli_locked"] as? Bool) ?? false
         self.canRun = (dict["can_run"] as? Bool) ?? true
         self.lockReason = (dict["lock_reason"] as? String) ?? ""
+    }
+
+    var sourceTitle: String {
+        accountSource == "relay" ? "中转站" : "官方账号"
+    }
+
+    var kindTitle: String {
+        endpointKind == "gui" ? "Agent GUI 端" : "Agent CLI 端"
     }
 
     var platformTitle: String {
