@@ -40,6 +40,9 @@ def main() -> int:
         print("HUB_TOKEN 未配置，请在项目根目录 .env 或 master/.env 中设置。", file=sys.stderr)
         return 2
     host = os.getenv("HOST", "127.0.0.1")
+    if host not in {"127.0.0.1", "localhost", "::1"} and token.strip().lower() in {"change-me", "changeme", "default", "secret", "123456"}:
+        print("拒绝在非本机地址上使用弱占位 HUB_TOKEN，请先生成随机密钥（例如 openssl rand -hex 24）。", file=sys.stderr)
+        return 2
     port = int(os.getenv("PORT", "8000"))
     connect_host = os.getenv("MASTER_CONNECT_HOST", "127.0.0.1" if host in {"0.0.0.0", "::"} else host)
     master_http = os.getenv("MASTER_HTTP_URL", f"http://{connect_host}:{port}")

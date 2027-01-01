@@ -84,3 +84,37 @@ def test_cli_gui_mutex_blocks_when_same_account(tmp_path, monkeypatch):
         assert "同账号 CLI" in resp.json()["detail"]
     finally:
         main._release_cli_lock(lock_id)
+
+
+def test_sanitized_child_env_and_stale_task_cleanup(tmp_path, monkeypatch):
+    from worker.agent_runner import sanitized_child_env
+
+    env = sanitized_child_env({
+        "PATH": "/usr/bin",
+        "HUB_TOKEN": "secret-hub",
+        "DEVICE_TOKEN": "secret-dev",
+        "CODEX_MAC_TOKEN": "secret-mcp",
+        "API_KEYS": "sk-1,sk-2",
+        "OPENAI_API_KEY": "keep-cli-key",
+    })
+    assert env["PATH"] == "/usr/bin"
+    assert env["OPENAI_API_KEY"] == "keep-cli-key"
+    for leaked in ("HUB_TOKEN", "DEVICE_TOKEN", "CODEX_MAC_TOKEN", "API_KEYS"):
+        assert leaked not in env
+
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "stale.db")
+    db = main.Database(tmp_path / "stale.db")
+    tid = db.create_task("mac-codex", "echo hi", status="running")
+    db.mark_stale_tasks_interrupted()
+    row = db.get_task(tid)
+    assert row is not None and row["status"] == "interrupted"
+
+
+def test_start_local_rejects_weak_token_on_non_loopback(tmp_path, monkeypatch):
+    import start_local
+
+    monkeypatch.setattr(start_local, "ROOT", tmp_path)
+    monkeypatch.setattr(start_local, "MASTER_DIR", tmp_path / "master")
+    monkeypatch.setenv("HUB_TOKEN", "change-me")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    assert start_local.main() == 2

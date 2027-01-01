@@ -222,3 +222,20 @@ def test_real_process_cancel(tmp_path, monkeypatch):
         service.call("cancel_task", {"job_id": service.active})
         assert job.result(timeout=3)["status"] == "cancelled"
         assert children[0].poll() is not None
+
+
+def test_session_survives_restart(tmp_path):
+    token = secrets.token_hex()
+    headers = {"Authorization": "Bearer " + token}
+    with TestClient(mac.create_app(tmp_path, token), headers=headers) as c1:
+        res = c1.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                    "params": {"protocolVersion": "2025-06-18"}})
+        assert res.status_code == 200
+        sid = res.headers["Mcp-Session-Id"]
+    # Simulate a fresh restarted server instance with the same token.
+    with TestClient(mac.create_app(tmp_path, token), headers={**headers, "Mcp-Session-Id": sid}) as c2:
+        ok = call(c2, "workspace_info")
+        assert not ok["isError"]
+    with TestClient(mac.create_app(tmp_path, token), headers={**headers, "Mcp-Session-Id": "forged.session"}) as c3:
+        bad = c3.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        assert bad.status_code == 404

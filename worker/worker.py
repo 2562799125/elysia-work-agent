@@ -28,12 +28,12 @@ except ImportError:  # pragma: no cover
 try:
     from .agent_runner import (
         AgentRunner, WorkspaceSecurityError, probe_backends, canonical_backend,
-        installed_agent_plugins, reload_agent_plugins,
+        installed_agent_plugins, reload_agent_plugins, sanitized_child_env,
     )
 except ImportError:
     from agent_runner import (
         AgentRunner, WorkspaceSecurityError, probe_backends, canonical_backend,
-        installed_agent_plugins, reload_agent_plugins,
+        installed_agent_plugins, reload_agent_plugins, sanitized_child_env,
     )
 
 
@@ -135,7 +135,7 @@ class WorkerClient:
         except Exception:
             pass
 
-    async def _pump(self, reader: asyncio.StreamReader, task_id: str, stream: str) -> None:
+    async def _pump(self, reader: asyncio.StreamReader, task_id: str, stream: str, collector: list[str] | None = None) -> None:
         while True:
             line = await reader.readline()
             if not line:
@@ -144,7 +144,12 @@ class WorkerClient:
                 text = line.decode("utf-8")
             except UnicodeDecodeError:
                 text = line.decode("gbk", errors="replace")
-            await self.send_log(task_id, stream, text.rstrip("\r\n"))
+            cleaned = text.rstrip("\r\n")
+            if collector is not None:
+                collector.append(cleaned if stream == "stdout" else f"[{stream}] {cleaned}")
+                if len(collector) > 200:
+                    del collector[:len(collector) - 200]
+            await self.send_log(task_id, stream, cleaned)
 
     def safe_cwd(self, subdir: str | None) -> Path:
         raw = str(subdir or "").strip()
@@ -162,6 +167,7 @@ class WorkerClient:
         command = AgentRunner.validate_command(command)
         process_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
+            "env": sanitized_child_env(),
             "stdout": asyncio.subprocess.PIPE,
             "stderr": asyncio.subprocess.PIPE,
         }
@@ -169,7 +175,9 @@ class WorkerClient:
             process_kwargs["start_new_session"] = True
         proc = await asyncio.create_subprocess_shell(command, **process_kwargs)
         self.processes[task_id] = proc
-        pumps = [asyncio.create_task(self._pump(proc.stdout, task_id, "stdout")), asyncio.create_task(self._pump(proc.stderr, task_id, "stderr"))]
+        output_lines: list[str] = []
+        pumps = [asyncio.create_task(self._pump(proc.stdout, task_id, "stdout", output_lines)),
+                 asyncio.create_task(self._pump(proc.stderr, task_id, "stderr", output_lines))]
         status = "succeeded"
         try:
             code = await proc.wait()
@@ -190,6 +198,9 @@ class WorkerClient:
         finally:
             await asyncio.gather(*pumps, return_exceptions=True)
             self.processes.pop(task_id, None)
+        if not hasattr(self, "_task_outputs"):
+            self._task_outputs: dict[str, str] = {}
+        self._task_outputs[task_id] = "\n".join(output_lines)[-12000:]
         return int(proc.returncode or 0), status
 
     async def _run_agent_task(self, task_id: str, message: dict[str, Any]) -> tuple[int, str, dict[str, Any]]:
@@ -242,12 +253,14 @@ class WorkerClient:
             await self.send({"type": "task_started", "slot_id": self.slot_id, "task_id": task_id,
                              "status": "running", "phase": "executing", "role": self.role})
             result: Any = None
+            output_text = ""
             if mode in {"agent", "coding", "review", "planner"} or message.get("prompt") or message.get("payload"):
                 exit_code, status, result = await self._run_agent_task(task_id, message)
             else:
                 exit_code, status = await self._run_shell_task(task_id, command, str(message.get("subdir") or ""))
+                output_text = getattr(self, "_task_outputs", {}).pop(task_id, "")
             await self.send({"type": "task_done", "slot_id": self.slot_id, "task_id": task_id,
-                             "exit_code": exit_code, "status": status, "result": result})
+                             "exit_code": exit_code, "status": status, "result": result, "output": output_text})
         except asyncio.CancelledError:
             await self.send({"type": "task_done", "slot_id": self.slot_id, "task_id": task_id,
                              "exit_code": -15, "status": "killed"})

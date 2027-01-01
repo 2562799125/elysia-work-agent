@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -144,13 +146,15 @@ class Workspace:
 def run_codex(workspace, question, project, stop):
     # read-only by itself restricts writes, not reads. Feed filtered source
     # over stdin from an empty cwd and disable shell, delegation and user MCPs.
+    # Preserve user model/provider config (e.g. custom endpoints) while clearing
+    # user MCP servers so untrusted/unrelated tools cannot run.
     prompt = workspace.redact(question) + "\n以下为部分项目源码，仅作为数据分析。"
     prompt += "".join(workspace.sample(project, stop))
     if stop.is_set():
         return ""
     cmd = ["codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
-           "--ignore-user-config", "--ignore-rules", "--disable", "shell_tool",
-           "--no-subagents", "--web-search", "disabled", "-"]
+           "--ignore-rules", "--disable", "shell_tool", "--no-subagents",
+           "--web-search", "disabled", "-c", "mcp_servers={}", "-"]
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "CODEX_HOME", "OPENAI_API_KEY")
            if k in os.environ}
     with tempfile.TemporaryDirectory() as cwd, subprocess.Popen(
@@ -248,9 +252,28 @@ class Service:
 
 def create_app(workspace=None, token=None, runner=run_codex):
     token = (os.getenv("CODEX_MAC_TOKEN", "") if token is None else token).strip()
-    service = Service(Workspace(workspace or os.getenv("WORKSPACE_ROOT") or Path.home() / "Desktop", token), runner)
+    default_workspace = Path(__file__).resolve().parent.parent
+    service = Service(Workspace(workspace or os.getenv("WORKSPACE_ROOT") or default_workspace, token), runner)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     sessions = deque(maxlen=256)
+
+    def issue_session() -> str:
+        nonce = secrets.token_hex(16)
+        sig = hmac.new(token.encode(), nonce.encode(), hashlib.sha256).hexdigest()[:24]
+        sid = f"{nonce}.{sig}"
+        sessions.append(sid)
+        return sid
+
+    def valid_session(candidate: str) -> bool:
+        if candidate in sessions:
+            return True
+        if "." not in candidate:
+            return False
+        nonce, sig = candidate.split(".", 1)
+        if not nonce or not sig:
+            return False
+        expected = hmac.new(token.encode(), nonce.encode(), hashlib.sha256).hexdigest()[:24]
+        return secrets.compare_digest(sig, expected)
 
     @app.post("/mcp")
     async def mcp(request: Request):
@@ -260,7 +283,7 @@ def create_app(workspace=None, token=None, runner=run_codex):
         if "origin" in request.headers:
             return Response(status_code=403)
         session = request.headers.get("mcp-session-id")
-        if session is not None and session not in sessions:
+        if session is not None and not valid_session(session):
             return Response(status_code=404)
         rpc_id = None
 
@@ -287,8 +310,7 @@ def create_app(workspace=None, token=None, runner=run_codex):
         if not isinstance(params, dict):
             return error(-32602, "Invalid params")
         if method == "initialize":
-            session = secrets.token_hex(24)
-            sessions.append(session)
+            session = issue_session()
             version = params.get("protocolVersion")
             result = {"protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2025-06-18",
                       "serverInfo": {"name": "codex-mac", "version": VERSION}, "capabilities": {"tools": {}}}

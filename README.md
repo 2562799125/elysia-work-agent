@@ -1,22 +1,30 @@
-# 多 Agent 自动化研发与测试工作台
+# 多 Agent 自动化研发与测试工作台（elysia work agent）
 
-这是一个支持“单机多角色协同”和“多电脑分布式扩展”的本地 Agent 工作台。Master 负责鉴权、号卡池、任务编排、任务持久化和 Web 大屏。Worker 是通用执行槽位，Planner、Coder、Reviewer 和 General 都使用同一套 WebSocket 协议。
+> **定位说明**：Experimental / Early Access —— 面向个人开发者的本地 / 私有网络（如 Tailscale）多 Agent 协同工作台。**请勿在未配置 TLS 与强密钥的情况下直接暴露到公网。** 详见 [SECURITY.md](SECURITY.md)、[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+这是一个支持“单机多角色协同”和“多电脑分布式扩展”的本地 Agent 工作台。Master 负责鉴权、任务编排、CLI 账号隔离与同号互斥防封、任务持久化和 Web 大屏；Worker 是通用执行槽位，Planner、Coder、Reviewer 和 General 都使用同一套 WebSocket 协议。同时提供原生 macOS 客户端（`native/`）、iOS 配套客户端（`ios/`）与本机只读 `codex-mac` MCP 服务（`mac_mcp/`）。
 
 ## 目录
 
 ```text
 master/
-  main.py              FastAPI 主控、管理接口、WebSocket 服务
+  main.py              FastAPI 主控、管理接口、WebSocket 服务、CLI 账号与同号互斥锁
   pool.py              多供应商调度、模型探测、故障切换和 SSE 代理
   orchestrator.py      Planner → Coder → Reviewer 编排引擎
-  db.py                SQLite 供应商、模型缓存、流水线、子任务、日志和审查意见
-  static/index.html    原生 HTML、Tailwind CDN 和原生 JavaScript 大屏
+  db.py                SQLite 供应商、CLI 账号、流水线、子任务、日志和审查意见
+  static/index.html    原生 HTML + xterm.js 大屏
 worker/
-  worker.py            通用槽位客户端
+  worker.py            通用槽位客户端（子进程环境脱敏隔离）
   agent_runner.py      内置 Coding/Review Agent 和外部 CLI 适配器
-start_local.py         单机模式启动 Master、1 Planner、2 Coder、1 Reviewer
+mac_mcp/
+  codex_mac_server.py  本机 loopback 只读 codex-mac MCP 服务端（HMAC 会话防重启断链）
+native/
+  ElysiaWorkAgent/     macOS 14+ 原生 SwiftUI 客户端（elysia work agent v1.04）
+ios/
+  ElysiaWorkAgentMobile/ iOS 原生 SwiftUI 配套操控端（elysia mobile）
+start_local.py         单机模式启动 Master、可选 codex-mac MCP 和 3 个本机 Worker
 requirements.txt       Python 依赖
-.env.example           配置示例
+.env.example           配置示例（默认仅监听 127.0.0.1）
 ```
 
 ## 安装与启动
@@ -28,35 +36,38 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp -n .env.example .env
-# 编辑 .env，至少修改 HUB_TOKEN
+# 生成强随机 HUB_TOKEN 写入 .env（例如：openssl rand -hex 24）
 python start_local.py
 ```
 
-单机脚本会启动以下槽位：
+单机脚本会启动以下 **3 个本机槽位**（如未安装对应 CLI，可在面板或 `.env` 中切换为 `api` 纯接口模式）：
 
-- `local-planner-1`，角色 `planner`
-- `local-coder-1`，角色 `coder`
-- `local-coder-2`，角色 `coder`
-- `local-reviewer-1`，角色 `reviewer`
+- `mac-codex`，角色 `coder`，默认后端 `cli:codex`（需本机安装并登录 `codex` CLI）
+- `mac-antigravity`，角色 `planner`，默认后端 `cli:agy`（需本机安装并登录 `agy` CLI）
+- `mac-gemini`，角色 `reviewer`，默认后端 `api`
+
+如同时在 `.env` 中配置了 `CODEX_MAC_TOKEN`，`start_local.py` 还会启动仅监听 `127.0.0.1:24782` 的只读 `codex-mac` MCP 服务（保留用户 `~/.codex/config.toml` 的模型与 provider 配置，同时通过 `-c mcp_servers={}`、禁用 shell/subagents/web-search 保持只读安全边界）。
 
 浏览器打开 `http://127.0.0.1:8000/`，在顶部输入 `HUB_TOKEN`。
 
 也可以只启动 Master：
 
 ```bash
-uvicorn master.main:app --host 0.0.0.0 --port 8000
+uvicorn master.main:app --host 127.0.0.1 --port 8000
 ```
+
+> **远程接入提示**：如需连接跨机器 Worker 或 iPhone 配套端，请显式将 `HOST` 设为 `0.0.0.0` 或你的 Tailscale IP，并确保 `HUB_TOKEN` 为高强度随机值（`start_local.py` 会拒绝在非本机地址上使用 `change-me` 等弱占位密钥）。
 
 ## 配置
 
 单机启动脚本和 Master 都会读取项目根目录的 `.env` 和 `master/.env`。同名配置按以下优先级取值，进程环境变量最高，其次是根目录 `.env`，最后是 `master/.env`。只保留其中一个配置文件也可以。
 
 ```dotenv
-HUB_TOKEN=change-me
+HUB_TOKEN=
 API_KEYS=
 API_BASE_URL=https://api.openai.com
 AGENT_MODEL=
-HOST=0.0.0.0
+HOST=127.0.0.1
 PORT=8000
 DB_PATH=master/data/master.db
 WORKSPACE_ROOT=.
@@ -64,7 +75,20 @@ AGENT_MODE=internal
 AGENT_CLI=aider
 ```
 
-`API_KEYS` 和 `AGENT_MODEL` 均可留空。只需在 Master 配置 `HUB_TOKEN` 就能进入面板配置供应商。仅本机使用时建议把 `HOST` 设为 `127.0.0.1`。
+`API_KEYS` 和 `AGENT_MODEL` 均可留空。只需配置随机 `HUB_TOKEN` 就能进入面板或 macOS 客户端「设置 → 账号配置」管理本地 CLI 账号与 API。
+
+## 本地 CLI 多账号与同号互斥防封（v1.04）
+
+在 macOS 原生端左下角 **「设置（`⌘,`）→ 账号配置」** 中：
+1. **本地 CLI 订阅账号**：支持为 `agy` / `codex` / `claude` / `gemini` / `codebuddy` 添加多套独立隔离配置目录（`~/.elysia-profiles/<platform>/...`）的账号卡片，卡片展示登录状态、累计调用/失败次数与互斥锁状态，支持一键终端登录、切换启用与删除。
+2. **同号 GUI/CLI 互斥保护**：开启「同号 GUI 互斥保护」后，若检测到本机对应桌面端（如 `Antigravity`、`Codex`）正在运行，平台会阻止启动该账号 CLI 并提供一键关闭桌面端；反之 CLI 运行期间也会阻止从平台打开同号桌面端（返回 `409`）。使用独立隔离目录的备用账号不受限制。
+3. **API 添加**：同一页签内提供简洁 API 添加、测活与启停列表，无需单独维护号卡池大盘。
+
+## 隐私与安全边界
+
+- Worker 在执行 shell/agent 任务时，会对 `WORKSPACE_ROOT` 做路径校验，但**不提供操作系统级容器/VM 沙箱**；仅建议在受控目录和可信任务下使用。
+- 模型调用会将任务涉及的代码片段/提示词发送至你配置的上游模型服务商或本地 CLI 登录账号。
+- `.env`、`master/data/`、SQLite 数据库及日志已加入 `.gitignore`，严禁提交至公开仓库。
 
 ## 多供应商管理
 

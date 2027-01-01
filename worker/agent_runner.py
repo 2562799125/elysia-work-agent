@@ -22,6 +22,24 @@ import httpx
 
 LogCallback = Callable[[str, str], Awaitable[None] | None]
 
+_SENSITIVE_CONTROL_ENV_KEYS = frozenset({
+    "HUB_TOKEN",
+    "DEVICE_TOKEN",
+    "WORKER_TOKEN",
+    "CODEX_MAC_TOKEN",
+    "API_KEYS",
+    "DEEPSEEK_KEYS",
+})
+
+
+def sanitized_child_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of the environment without workbench control credentials."""
+    env = dict(os.environ if base_env is None else base_env)
+    for key in list(env):
+        if key in _SENSITIVE_CONTROL_ENV_KEYS:
+            env.pop(key, None)
+    return env
+
 
 @dataclass(frozen=True)
 class AgentAdapter:
@@ -411,6 +429,7 @@ class AgentRunner:
             command = self.validate_command(command)
         process_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
+            "env": sanitized_child_env(),
             "stdout": asyncio.subprocess.PIPE,
             "stderr": asyncio.subprocess.PIPE,
         }

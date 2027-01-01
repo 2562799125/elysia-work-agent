@@ -435,6 +435,15 @@ class Database:
             conn.execute("UPDATE pty_sessions SET status='stopped', error='Worker 已断开' "
                          "WHERE status IN ('starting','running')")
 
+    def mark_stale_tasks_interrupted(self):
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET status='interrupted', finished_at=?, error='Master 已重启，任务中断' "
+                "WHERE status IN ('queued','running','busy')",
+                (now,),
+            )
+
     def audit(self, event, device_id=None, slot_id=None, task_id=None, risk=None, detail=None, operator='operator'):
         with self._lock, self._connect() as conn:
             conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail,operator)

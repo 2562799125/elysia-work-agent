@@ -29,3 +29,13 @@ windows_worker_bundle.zip
 master/local.log
 native/ElysiaWorkAgent/.build/
 native/build/
+
+# Certificates, keys, IDE and mobile signing files
+*.pem
+*.key
+*.p12
+*.mobileprovision
+.idea/
+.vscode/
+*.xcuserstate
+DerivedData/

@@ -23,10 +23,11 @@ struct ElysiaWorkAgentApp: App {
             ContentView(store: store)
                 .preferredColorScheme(.light)
                 .task {
-                    appDelegate.onTerminate = { [weak store] in
-                        store?.stopManagedBackend()
+                    let currentStore = store
+                    appDelegate.onTerminate = { [weak currentStore] in
+                        currentStore?.stopManagedBackend()
                     }
-                    await store.bootstrap()
+                    await currentStore.bootstrap()
                 }
         }
         .defaultSize(width: 1340, height: 840)

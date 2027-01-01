@@ -94,7 +94,7 @@ load_dotenv(ROOT.parent / ".env")
 load_dotenv(ROOT / ".env")
 
 HUB_TOKEN = os.getenv("HUB_TOKEN", "")
-HOST = os.getenv("HOST", "0.0.0.0")
+HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
 WORKSPACE_ROOT = os.path.abspath(os.path.expanduser(os.getenv("WORKSPACE_ROOT", str(ROOT.parent))))
 DB_SETTING = os.getenv("DB_PATH") or os.getenv("MASTER_DB") or str(ROOT / "data" / "master.db")
@@ -476,6 +476,7 @@ class HubState:
         self.slots: dict[str, dict[str, Any]] = {}
         self.local_workers: dict[str, subprocess.Popen] = {}
         self.db.stop_stale_pty_sessions()
+        self.db.mark_stale_tasks_interrupted()
         self.pty_sessions: dict[str, dict[str, dict]] = {}
         self.pty_session_buffers: dict[tuple[str, str], bytes] = {}
         self.pty_session_raw_buffers: dict[tuple[str, str], bytes] = {}
