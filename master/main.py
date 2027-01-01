@@ -1970,6 +1970,101 @@ def _mcp_config_or_404(name: str) -> dict[str, Any]:
 
 
 LOCAL_APPS = {"antigravity": "Antigravity", "codex": "Codex", "gemini": "Gemini", "rustdesk": "RustDesk"}
+
+
+def _protocol_skill_source_path() -> Path:
+    return ROOT.parent.joinpath(".agents", "skills", "multi-agent-planner-protocol", "SKILL.md")
+
+
+def _protocol_skill_target_map() -> dict[str, Path]:
+    return {
+        "antigravity": Path.home().joinpath(".gemini", "config", "skills", "multi-agent-planner-protocol", "SKILL.md"),
+        "codex": Path.home().joinpath(".codex", "skills", "multi-agent-planner-protocol", "SKILL.md"),
+    }
+
+
+def _protocol_target_names(targets: Any) -> list[str]:
+    if targets is None or targets == "all" or (isinstance(targets, list) and "all" in targets):
+        return list(_protocol_skill_target_map())
+    if isinstance(targets, str):
+        names = [targets]
+    elif isinstance(targets, list):
+        names = targets
+    else:
+        raise HTTPException(400, "targets must be a list, string, or null")
+    names = [str(name) for name in names]
+    unknown = [name for name in names if name not in _protocol_skill_target_map()]
+    if unknown:
+        raise HTTPException(400, f"未知协议 Skill 目标: {', '.join(unknown)}")
+    return names
+
+
+def _protocol_path_has_symlink(path: Path) -> bool:
+    current = path
+    while True:
+        if current.is_symlink():
+            return True
+        if current == current.parent:
+            return False
+        current = current.parent
+
+
+def _protocol_skill_install_status(source: Path, target: Path) -> str:
+    if _protocol_path_has_symlink(target):
+        return "rejected_symlink"
+    if not target.exists():
+        return "missing"
+    try:
+        return "up_to_date" if target.read_bytes() == source.read_bytes() else "out_of_date"
+    except OSError:
+        return "unreadable"
+
+
+def _install_protocol_skill(targets=None) -> dict[str, Any]:
+    source = _protocol_skill_source_path()
+    if not source.is_file():
+        raise HTTPException(404, "协议 Skill 源文件不存在")
+    names = _protocol_target_names(targets)
+    content = source.read_bytes()
+    results = []
+    for name in names:
+        target = _protocol_skill_target_map()[name]
+        if _protocol_path_has_symlink(target):
+            raise HTTPException(400, f"拒绝向符号链接目标或父目录写入: {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.read_bytes() == content:
+            status = "up_to_date"
+        else:
+            temp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+            try:
+                temp.write_bytes(content)
+                os.replace(temp, target)
+            finally:
+                try:
+                    temp.unlink()
+                except FileNotFoundError:
+                    pass
+            status = "installed"
+        results.append({"target": name, "path": str(target), "status": status})
+    return {"name": "multi-agent-planner-protocol", "source_path": str(source), "results": results}
+
+
+@app.get("/api/duo/protocol-skill", dependencies=[Depends(require_token)])
+async def protocol_skill_status() -> dict[str, Any]:
+    source = _protocol_skill_source_path()
+    content = source.read_text(encoding="utf-8") if source.is_file() else ""
+    target_map = _protocol_skill_target_map()
+    targets = []
+    for name, target in target_map.items():
+        targets.append({"target": name, "path": str(target), "status": _protocol_skill_install_status(source, target) if source.is_file() else "source_missing"})
+    return {"name": "multi-agent-planner-protocol", "source_path": str(source), "exists": source.is_file(), "content": content, "targets": targets}
+
+
+@app.post("/api/duo/install-protocol-skill", dependencies=[Depends(require_token)])
+async def install_protocol_skill(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    result = _install_protocol_skill(payload.get("targets"))
+    state.db.audit("duo_install_protocol_skill", detail=json.dumps(result, ensure_ascii=False), operator=plugin_operator(request))
+    return result
 CLI_ACCOUNT_PLATFORMS = {"agy", "codex", "claude", "gemini", "codebuddy"}
 DEFAULT_GUI_APPS = {"agy": "Antigravity", "codex": "Codex", "gemini": "Gemini"}
 
@@ -2249,6 +2344,12 @@ async def local_open_app(payload: dict[str, Any], request: Request) -> dict[str,
         if lock.get("shares_gui_account") and lock.get("gui_app_name") == app_name:
             raise HTTPException(409, f"检测到同账号 CLI（{lock.get('label')}）正在运行，为避免封号已阻止打开 {app_name} 桌面端。")
     state.db.audit("local_open_app", detail=app_id, operator=plugin_operator(request))
+    protocol_skill = None
+    if app_id in {"antigravity", "codex"} and (payload.get("from_duo") or payload.get("sync_skill")):
+        try:
+            protocol_skill = _install_protocol_skill([app_id])
+        except Exception as exc:
+            protocol_skill = {"error": str(exc)}
     try:
         process = await asyncio.create_subprocess_exec("open", "-a", app_name)
         code = await process.wait()
@@ -2256,7 +2357,7 @@ async def local_open_app(payload: dict[str, Any], request: Request) -> dict[str,
         raise HTTPException(502, "无法启动 macOS open") from None
     if code:
         raise HTTPException(502, "打开失败，请检查主控机是否已安装该软件")
-    return {"ok": True, "app": app_id}
+    return {"ok": True, "app": app_id, "protocol_skill": protocol_skill}
 
 
 @app.post("/api/local/quit-app", dependencies=[Depends(require_token)])

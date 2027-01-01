@@ -454,3 +454,7 @@ https://generativelanguage.googleapis.com/v1beta/openai
 ```
 
 启动 Master 后再启动 MCP 客户端。若需要调试协议，可以直接运行 `python master/mcp_server.py`，向标准输入写入带 `Content-Length` 的 JSON-RPC 请求。MCP 进程不会把上游 API Key 返回给客户端。
+
+## 控制层协议 Skill 与双端交流自动同步（multi-agent-planner-protocol）
+
+`multi-agent-planner-protocol` 规定控制层负责 Planner、Reviewer 和 Verifier，编码修改优先委派给 mac-codex 或在线 Coder，并要求遵守 CLI 与 GUI 同账号互斥、测试验收和安全审查。启用双端交流（Duo）后，可在双端交流界面点击“同步协议 Skill”，或点击“打开桌面软件”触发控制层 Skill 自动同步。主控 API 为 `GET /api/duo/protocol-skill` 和 `POST /api/duo/install-protocol-skill`，分别用于查看状态和安装到 Antigravity、Codex 控制层桌面端。

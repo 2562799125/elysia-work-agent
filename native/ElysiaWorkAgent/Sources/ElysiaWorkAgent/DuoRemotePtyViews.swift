@@ -160,13 +160,22 @@ struct DuoView: View {
             if !slotPrimaryApp(source).isEmpty {
                 Button {
                     Task {
-                        await store.openLocalApp(slotPrimaryApp(source))
+                        await store.openLocalApp(slotPrimaryApp(source), fromDuo: true)
                     }
                 } label: {
                     Label("打开桌面软件", systemImage: "macwindow")
                 }
                 .buttonStyle(.bordered)
             }
+
+            Button {
+                Task {
+                    await store.installProtocolSkill(targets: ["all"])
+                }
+            } label: {
+                Label("同步协议 Skill", systemImage: "doc.badge.gearshape")
+            }
+            .buttonStyle(.bordered)
 
             if !source.tailscaleIp.isEmpty {
                 Button {

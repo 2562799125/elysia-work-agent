@@ -1232,11 +1232,29 @@ private final class JSONDictBox: @unchecked Sendable {
 
     // MARK: - Local and remote actions
 
-    func openLocalApp(_ app: String) async {
+    func openLocalApp(_ app: String, fromDuo: Bool = false) async {
         do {
-            _ = try await requestJSON(path: "/api/local/open-app", method: "POST", body: ["app": app])
+            var body: [String: Any] = ["app": app]
+            if fromDuo { body["from_duo"] = true }
+            _ = try await requestJSON(path: "/api/local/open-app", method: "POST", body: body)
         } catch {
             presentError(error, fallback: "打开本地应用失败")
+        }
+    }
+
+    func installProtocolSkill(targets: [String] = ["all"]) async {
+        do {
+            let response = try await requestJSON(
+                path: "/api/duo/install-protocol-skill",
+                method: "POST",
+                body: ["targets": targets]
+            )
+            let results = (response["results"] as? [[String: Any]]) ?? []
+            let installed = results.filter { ($0["status"] as? String) == "installed" }.count
+            let upToDate = results.filter { ($0["status"] as? String) == "up_to_date" }.count
+            showToast("协议 Skill 已同步（安装 \(installed) 个，已是最新 \(upToDate) 个）")
+        } catch {
+            presentError(error, fallback: "同步协议 Skill 失败")
         }
     }
 
