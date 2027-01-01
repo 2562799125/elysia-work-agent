@@ -53,40 +53,38 @@ struct ContentView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    sidebarSection(
-                        title: "控制层",
-                        addTitle: "＋ 添加 Planner",
-                        role: "planner",
-                        slots: store.plannerSlots.filter { $0.isOnline }
-                    )
-
-                    sidebarSection(
-                        title: "执行节点",
-                        addTitle: "＋ 添加 Coder",
-                        role: "coder",
-                        slots: store.coderSlots.filter { $0.isOnline }
-                    )
-
-                    DisclosureGroup(isExpanded: $showOffline) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(store.offlineItems) { slot in
-                                AgentRowView(store: store, slot: slot)
-                            }
-                        }
-                        .padding(.top, 6)
-                    } label: {
-                        sidebarDisclosureLabel("离线设备 (\(store.offlineItems.count))", icon: "moon.zzz")
+                    switch store.selectedTab {
+                    case .cliDirect:
+                        sidebarSection(
+                            title: "控制层（CLI 直控）",
+                            addTitle: "＋ 添加 Planner",
+                            role: "planner",
+                            slots: cliControlSlots
+                        )
+                        sidebarSection(
+                            title: "执行节点（CLI·PTY）",
+                            addTitle: "＋ 添加 Coder",
+                            role: "coder",
+                            slots: cliExecutionSlots
+                        )
+                        apiNodesDisclosure
+                    case .duo:
+                        duoSourceSection
+                        duoTargetSection
+                        availableDuoNodesDisclosure
+                    case .remote:
+                        sidebarSection(
+                            title: "在线远程设备",
+                            addTitle: "",
+                            role: "coder",
+                            slots: remoteOnlineSlots
+                        )
                     }
 
-                    DisclosureGroup(isExpanded: $showPipelines) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(store.pipelines.prefix(12))) { pipeline in
-                                pipelineRow(pipeline)
-                            }
-                        }
-                        .padding(.top, 6)
-                    } label: {
-                        sidebarDisclosureLabel("最近流水线 (\(store.pipelines.count))", icon: "point.3.connected.trianglepath.dotted")
+                    offlineDisclosure
+
+                    if store.selectedTab != .remote {
+                        pipelinesDisclosure
                     }
                 }
                 .padding(.horizontal, 14)
@@ -96,6 +94,118 @@ struct ContentView: View {
             sidebarFooter
         }
         .background(StarryTheme.sidebarBg)
+    }
+
+    private var cliControlSlots: [AgentSlot] {
+        let cliSlots = store.onlineSlots.filter { $0.backend.lowercased().hasPrefix("cli:") }
+        guard let rawBrain = store.selectedChat?.brain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawBrain.isEmpty else {
+            return cliSlots.isEmpty ? store.plannerSlots.filter { $0.isOnline && $0.backend.lowercased() != "api" } : cliSlots
+        }
+        let brain = rawBrain.hasPrefix("cli:") ? String(rawBrain.dropFirst("cli:".count)) : rawBrain
+        let matching = cliSlots.filter { cliNodeMatches($0, brain: brain) }
+        let ordered = matching + cliSlots.filter { !matching.contains($0) }
+        return ordered.isEmpty ? store.plannerSlots.filter { $0.isOnline && $0.backend.lowercased() != "api" } : ordered
+    }
+
+    private var cliExecutionSlots: [AgentSlot] {
+        store.onlineSlots.filter {
+            $0.backend.lowercased() != "api" || $0.ptyShell || $0.ptyActiveCount > 0
+        }
+    }
+
+    private var pureAPINodes: [AgentSlot] {
+        store.onlineSlots.filter {
+            $0.backend.lowercased() == "api" && !$0.ptyShell && $0.ptyActiveCount == 0
+        }
+    }
+
+    private var remoteOnlineSlots: [AgentSlot] {
+        store.onlineSlots.filter {
+            !$0.tailscaleIp.isEmpty || !["mac-codex", "mac-antigravity", "mac-gemini"].contains($0.slotId.lowercased())
+        }
+    }
+
+    private var duoSourceSection: some View {
+        sidebarSection(
+            title: "控制层（当前发起端）",
+            addTitle: "",
+            role: "planner",
+            slots: store.duoSourceId.isEmpty ? [] : store.slot(for: store.duoSourceId).map { [$0] } ?? [],
+            emptyMessage: store.duoSourceId.isEmpty ? "请在右侧或上方选择发起端" : "暂无在线发起端"
+        )
+    }
+
+    private var duoTargetSection: some View {
+        sidebarSection(
+            title: "执行节点（已选执行端）",
+            addTitle: "",
+            role: "coder",
+            slots: store.duoTargetIds.compactMap { store.slot(for: $0) }.filter(\.isOnline)
+        )
+    }
+
+    private var availableDuoNodesDisclosure: some View {
+        let available = store.onlineSlots.filter {
+            $0.slotId != store.duoSourceId && !store.duoTargetIds.contains($0.slotId)
+        }
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(available) { slot in
+                    AgentRowView(store: store, slot: slot)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            sidebarDisclosureLabel("可加入节点 (\(available.count))", icon: "plus.circle")
+        }
+    }
+
+    private var apiNodesDisclosure: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(pureAPINodes) { slot in
+                    AgentRowView(store: store, slot: slot)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            sidebarDisclosureLabel("纯 API 节点 (\(pureAPINodes.count))", icon: "network")
+        }
+    }
+
+    private var offlineDisclosure: some View {
+        DisclosureGroup(isExpanded: $showOffline) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(store.offlineItems) { slot in
+                    AgentRowView(store: store, slot: slot)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            sidebarDisclosureLabel("离线设备 (\(store.offlineItems.count))", icon: "moon.zzz")
+        }
+    }
+
+    private var pipelinesDisclosure: some View {
+        DisclosureGroup(isExpanded: $showPipelines) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(store.pipelines.prefix(12))) { pipeline in
+                    pipelineRow(pipeline)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            sidebarDisclosureLabel("最近流水线 (\(store.pipelines.count))", icon: "point.3.connected.trianglepath.dotted")
+        }
+    }
+
+    private func cliNodeMatches(_ slot: AgentSlot, brain: String) -> Bool {
+        let backend = slot.backend.lowercased()
+        let backendBrain = String(backend.dropFirst("cli:".count))
+        return backendBrain == brain
+            || backendBrain.contains(brain)
+            || slot.slotId.lowercased().contains(brain)
+            || slot.displayName.lowercased().contains(brain)
     }
 
     private var sidebarHeader: some View {
@@ -162,7 +272,8 @@ struct ContentView: View {
         title: String,
         addTitle: String,
         role: String,
-        slots: [AgentSlot]
+        slots: [AgentSlot],
+        emptyMessage: String = "暂无在线节点"
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -170,17 +281,19 @@ struct ContentView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(StarryTheme.textSecondary)
                 Spacer()
-                Button(addTitle) {
-                    store.addAgentInitialRole = role
-                    store.showAddAgentSheet = true
+                if !addTitle.isEmpty {
+                    Button(addTitle) {
+                        store.addAgentInitialRole = role
+                        store.showAddAgentSheet = true
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(StarryTheme.accent)
+                    .buttonStyle(.plain)
                 }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(StarryTheme.accent)
-                .buttonStyle(.plain)
             }
 
             if slots.isEmpty {
-                Text("暂无在线节点")
+                Text(emptyMessage)
                     .font(.system(size: 11))
                     .foregroundStyle(StarryTheme.textMuted)
                     .padding(.vertical, 4)
@@ -383,7 +496,8 @@ struct AgentRowView: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(slotStatusColor(slot))
                     if !slot.backend.isEmpty {
-                        statusBadge(slot.backend, color: StarryTheme.textSecondary, background: StarryTheme.card)
+                        statusBadge(slot.backend.lowercased() == "api" ? "纯 API" : slot.backend, color: StarryTheme.textSecondary, background: StarryTheme.card)
+                            .help(slot.backend.lowercased() == "api" ? "仅代表 Worker API 通道在线，不代表桌面端已安装或运行" : "后端：\(slot.backend)")
                     }
                     if slot.ptyActiveCount > 0 {
                         statusBadge("PTY ×\(slot.ptyActiveCount)", color: StarryTheme.accent, background: StarryTheme.accentSoft)

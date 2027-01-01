@@ -27,6 +27,8 @@ class FakeClient:
             return FakeResponse({"slots": [{"slot_id": "mac-1"}], "approvals": []})
         if path.startswith("/api/slots/"):
             return FakeResponse({"task_id": "t-1", "status": "running"})
+        if path.startswith("/api/tasks/"):
+            return FakeResponse({"task_id": "t-1", "status": "running"})
         if path == "/api/pipelines":
             return FakeResponse({"pipeline_id": "p-1", "status": "planning"})
         if path.startswith("/api/pipelines/"):
@@ -52,7 +54,7 @@ class MCPTests(unittest.TestCase):
         self.assertIn("serverInfo", self.bridge.dispatch("initialize", {}))
         tools = self.bridge.dispatch("tools/list", {})["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "list_slots", "list_plugins", "slot_health", "run_slot_command", "start_pipeline", "get_pipeline_status", "post_pipeline_message", "submit_plan", "submit_review", "resolve_approval", "sync_worker",
+            "list_slots", "list_plugins", "slot_health", "run_slot_command", "start_pipeline", "get_pipeline_status", "post_pipeline_message", "submit_plan", "submit_review", "resolve_approval", "sync_worker", "get_task_status", "tail_slot_logs", "get_task_diff", "cancel_task",
         })
         self.assertEqual(self.bridge.call_tool("list_slots", {})["slots"][0]["slot_id"], "mac-1")
         self.bridge.call_tool("run_slot_command", {"slot_id": "mac/1", "command": "pytest", "subdir": "src"})
@@ -62,10 +64,19 @@ class MCPTests(unittest.TestCase):
         self.bridge.call_tool("submit_plan", {"pipeline_id": "p/1", "subtasks": [{"title": "x"}]})
         self.bridge.call_tool("submit_review", {"pipeline_id": "p/1", "subtask_id": "s/1", "decision": "PASS"})
         self.bridge.call_tool("resolve_approval", {"subtask_id": "s/1", "decision": "approve", "feedback": "ok"})
+        self.bridge.call_tool("get_task_status", {"task_id": "t/1"})
+        self.bridge.call_tool("tail_slot_logs", {"slot_id": "mac/1", "limit": 25})
+        self.bridge.call_tool("get_task_diff", {"slot_id": "mac/1", "subdir": "src/lib"})
+        self.bridge.call_tool("cancel_task", {"slot_id": "mac/1", "task_id": "t/1"})
         paths = [call[1] for call in self.client.calls]
         self.assertIn("/api/slots/mac%2F1/command", paths)
         self.assertIn("/api/pipelines/p%2F1", paths)
         self.assertIn("/api/approvals/s%2F1", paths)
+        self.assertIn("/api/tasks/t%2F1", paths)
+        self.assertIn("/api/slots/mac%2F1/logs?limit=25", paths)
+        self.assertIn("/api/slots/mac%2F1/pty/diff?subdir=src%2Flib", paths)
+        kill_call = next(call for call in self.client.calls if call[1] == "/api/slots/mac%2F1/kill")
+        self.assertEqual(kill_call[2]["json"], {"task_id": "t/1"})
         pipeline_call = next(call for call in self.client.calls if call[1] == "/api/pipelines")
         self.assertEqual(pipeline_call[2]["json"]["agent_mode"], "cli")
         self.assertEqual(pipeline_call[2]["json"]["agent_cli"], "codex")

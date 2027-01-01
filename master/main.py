@@ -815,7 +815,7 @@ class HubState:
             if slot.get("current_task_id") == task_id:
                 slot.update({"status": "idle", "current_task_id": None, "current_stage": "", "current_command": "", "finished_at": time.time()})
             try:
-                self.db.update_task(task_id, status=status, exit_code=exit_code, finished_at=time.time(), result=json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result or output))
+                self.db.update_task(task_id, status=status, exit_code=exit_code, finished_at=time.time(), error="", result=json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result or output))
             except Exception:
                 pass
             await self.broadcast({"type": "task_done", "slot_id": registered, "task_id": task_id, "status": status, "exit_code": exit_code, "result": result, "output": output, "slot": self.public_slot(slot)})
@@ -1891,6 +1891,14 @@ async def slot_health(slot_id: str) -> dict[str, Any]:
     return {"device_id": slot.get("device_id", ""), "slot_id": slot_id, "status": slot.get("status", "offline"), "worker_version": slot.get("worker_version", ""), "last_seen": slot.get("last_seen"), "capabilities": slot.get("capabilities") or [], "active_task_id": slot.get("current_task_id"), "plugin_count": len(plugins), "pending_plugin_approvals": sum(1 for plugin in plugins if plugin.get("status") == "pending_approval")}
 
 
+@app.get("/api/slots/{slot_id}/logs", dependencies=[Depends(require_token)])
+async def slot_logs(slot_id: str, limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
+    slot = state.slots.get(slot_id)
+    if not slot:
+        raise HTTPException(404, "slot not found")
+    return {"slot_id": slot_id, "logs": list(slot.get("logs") or [])[-limit:]}
+
+
 @app.post("/api/slots/{slot_id}/plugins/install", dependencies=[Depends(require_token)])
 async def install_plugin(slot_id: str, request: Request, payload: dict):
     manifest = payload.get("manifest", payload)
@@ -2580,6 +2588,14 @@ async def api_tasks(limit: int = Query(100, ge=1, le=1000)) -> dict[str, Any]:
     return {"tasks": state.db.list_tasks(limit=limit)}
 
 
+@app.get("/api/tasks/{task_id}", dependencies=[Depends(require_token)])
+async def api_task(task_id: str) -> dict[str, Any]:
+    task = state.db.get_task(task_id)
+    if not task:
+        raise HTTPException(404, "task not found")
+    return task
+
+
 @app.post("/api/tasks", dependencies=[Depends(require_token)])
 async def create_manual_task(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     return await state.dispatch_command(str(payload.get("slot_id", "")), str(payload.get("command", "")), str(payload.get("subdir", "")), request.headers.get("X-Operator", "operator"), payload.get("timeout_seconds"))
@@ -2741,8 +2757,18 @@ async def pty_status(slot_id: str, session_id: Optional[str] = None):
 
 
 @app.get("/api/slots/{slot_id}/pty/diff", dependencies=[Depends(require_token)])
-async def pty_diff(slot_id: str, session_id: Optional[str] = None):
+async def pty_diff(slot_id: str, session_id: Optional[str] = None, subdir: str = ""):
     slot, cwd, _branch = _pty_context(slot_id, session_id)
+    if subdir:
+        base = Path(str(slot.get("workspace") or cwd)).expanduser().resolve()
+        target = (base / subdir).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError as exc:
+            raise HTTPException(400, "invalid subdir") from exc
+        if not target.is_dir():
+            raise HTTPException(404, "subdir not found")
+        cwd = str(target)
     return await _slot_rpc(slot, {"type": "git_diff_req", "cwd": cwd})
 
 

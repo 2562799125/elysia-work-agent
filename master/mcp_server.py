@@ -31,6 +31,10 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "submit_review", "description": "由外部 Reviewer 提交子任务 PASS 或 REJECT 审查结果", "inputSchema": {"type": "object", "required": ["pipeline_id", "subtask_id", "decision"], "properties": {"pipeline_id": {"type": "string"}, "subtask_id": {"type": "string"}, "decision": {"type": "string", "enum": ["PASS", "REJECT"]}, "feedback": {"type": "string"}, "reviewer_slot": {"type": "string"}}}},
     {"name": "resolve_approval", "description": "批准、打回重修或终止等待人工确认的子任务", "inputSchema": {"type": "object", "required": ["subtask_id", "decision"], "properties": {"subtask_id": {"type": "string"}, "decision": {"type": "string", "enum": ["approve", "rework", "terminate"]}, "feedback": {"type": "string"}}}},
     {"name": "sync_worker", "description": "将 Mac 最新的 worker.py 和 agent_runner.py 远程推送到指定在线 Worker 并自动重启", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}}}},
+    {"name": "get_task_status", "description": "查看单条任务详情", "inputSchema": {"type": "object", "required": ["task_id"], "properties": {"task_id": {"type": "string"}}}},
+    {"name": "tail_slot_logs", "description": "查看槽位内存中的最近日志", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}}},
+    {"name": "get_task_diff", "description": "查看指定槽位当前工作区的 Git Diff", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}, "subdir": {"type": "string"}}}},
+    {"name": "cancel_task", "description": "请求终止指定槽位的当前任务", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}, "task_id": {"type": "string"}}}},
 ]
 
 
@@ -123,6 +127,38 @@ class MCPBridge:
             if not slot_id:
                 raise ValueError("slot_id is required")
             return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/sync")
+        if name == "get_task_status":
+            task_id = str(arguments.get("task_id", ""))
+            if not task_id:
+                raise ValueError("task_id is required")
+            return self._request("GET", f"/api/tasks/{quote(task_id, safe='')}")
+        if name == "tail_slot_logs":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id:
+                raise ValueError("slot_id is required")
+            path = f"/api/slots/{quote(slot_id, safe='')}/logs"
+            if "limit" in arguments:
+                limit = arguments["limit"]
+                if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+                    raise ValueError("limit must be an integer between 1 and 500")
+                path += f"?limit={limit}"
+            return self._request("GET", path)
+        if name == "get_task_diff":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id:
+                raise ValueError("slot_id is required")
+            path = f"/api/slots/{quote(slot_id, safe='')}/pty/diff"
+            if "subdir" in arguments and str(arguments.get("subdir", "")):
+                path += f"?subdir={quote(str(arguments['subdir']), safe='')}"
+            return self._request("GET", path)
+        if name == "cancel_task":
+            slot_id = str(arguments.get("slot_id", ""))
+            if not slot_id:
+                raise ValueError("slot_id is required")
+            kwargs: dict[str, Any] = {}
+            if "task_id" in arguments and str(arguments.get("task_id", "")):
+                kwargs["json"] = {"task_id": str(arguments["task_id"])}
+            return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/kill", **kwargs)
         raise ValueError(f"unknown tool: {name}")
 
     def dispatch(self, method: str, params: dict[str, Any] | None = None) -> Any:

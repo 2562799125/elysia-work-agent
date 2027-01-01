@@ -147,8 +147,8 @@ class WorkerClient:
             cleaned = text.rstrip("\r\n")
             if collector is not None:
                 collector.append(cleaned if stream == "stdout" else f"[{stream}] {cleaned}")
-                if len(collector) > 200:
-                    del collector[:len(collector) - 200]
+                if len(collector) > 600:
+                    del collector[:len(collector) - 600]
             await self.send_log(task_id, stream, cleaned)
 
     def safe_cwd(self, subdir: str | None) -> Path:
@@ -200,7 +200,7 @@ class WorkerClient:
             self.processes.pop(task_id, None)
         if not hasattr(self, "_task_outputs"):
             self._task_outputs: dict[str, str] = {}
-        self._task_outputs[task_id] = "\n".join(output_lines)[-12000:]
+        self._task_outputs[task_id] = "\n".join(output_lines)[-32000:]
         return int(proc.returncode or 0), status
 
     async def _run_agent_task(self, task_id: str, message: dict[str, Any]) -> tuple[int, str, dict[str, Any]]:
