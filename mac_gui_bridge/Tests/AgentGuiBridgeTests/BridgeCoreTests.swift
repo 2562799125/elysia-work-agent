@@ -123,6 +123,17 @@ final class BridgeCoreTests: XCTestCase {
         XCTAssertFalse(config.allowAutoMode)
     }
 
+    func testDeduplicatedProfilesMergesSharedBundleId() {
+        let chatgpt = AppProfileConfig(appProfile: "chatgpt", bundleIdentifiers: ["com.openai.codex"])
+        let codex = AppProfileConfig(appProfile: "codex", bundleIdentifiers: ["com.openai.codex"])
+        let antigravity = AppProfileConfig(appProfile: "antigravity", bundleIdentifiers: ["com.google.antigravity"])
+
+        for profiles in [[chatgpt, codex, antigravity], [antigravity, codex, chatgpt]] {
+            let deduplicated = BridgeConfig.deduplicatedProfiles(profiles)
+            XCTAssertEqual(deduplicated.map(\.appProfile), ["codex", "antigravity"])
+        }
+    }
+
     func testRedactionAndAuditDoNotLeakCredentialsOrPrompt() throws {
         let token = "sk-live-very-secret"
         let prompt = "完整的私密 prompt 不应出现在审计文件"

@@ -482,6 +482,7 @@ private extension GuiBridgeInfo {
         if config.appProfiles.isEmpty {
             config.appProfiles = Self.defaultEmbeddedGuiProfiles()
         }
+        config.appProfiles = BridgeConfig.deduplicatedProfiles(config.appProfiles)
         guard (try? config.validate()) != nil else {
             lastGuiJobMessage = "GUI Bridge 配置无效，仅允许 loopback Master WebSocket"
             return
@@ -516,7 +517,6 @@ private extension GuiBridgeInfo {
 
     private static func defaultEmbeddedGuiProfiles() -> [AppProfileConfig] {
         [
-            AppProfileConfig(appProfile: "chatgpt", bundleIdentifiers: ["com.openai.codex"]),
             AppProfileConfig(appProfile: "codex", bundleIdentifiers: ["com.openai.codex"]),
             AppProfileConfig(appProfile: "antigravity", bundleIdentifiers: ["com.google.antigravity"])
         ]

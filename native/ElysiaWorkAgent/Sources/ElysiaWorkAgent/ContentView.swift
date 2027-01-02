@@ -232,12 +232,19 @@ struct ContentView: View {
     }
 
     private var guiBridgeTargetsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let controlLayerName = store.slot(for: store.duoSourceId)?.displayLabel(in: .duo)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        let targets = store.guiBridgeTargets.filter { target in
+            target.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != controlLayerName
+        }
+
+        return VStack(alignment: .leading, spacing: 6) {
             Label("本机 GUI 桌面端（GUI·AX）", systemImage: "macwindow.on.rectangle")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(StarryTheme.textPrimary)
 
-            ForEach(store.guiBridgeTargets) { target in
+            ForEach(targets) { target in
                 HStack(spacing: 8) {
                     Circle()
                         .fill(target.isOnline ? StarryTheme.green : StarryTheme.textMuted)

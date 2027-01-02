@@ -105,8 +105,71 @@ public struct BridgeConfig: Codable, Sendable {
         self.defaultPermissionMode = defaultPermissionMode
         self.allowAutoMode = allowAutoMode
         self.accountGroupId = accountGroupId
-        self.appProfiles = appProfiles
+        self.appProfiles = Self.deduplicatedProfiles(appProfiles)
         self.auditLogPath = auditLogPath
+    }
+
+    public static func deduplicatedProfiles(_ profiles: [AppProfileConfig]) -> [AppProfileConfig] {
+        func normalized(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+
+        func priority(for profile: AppProfileConfig) -> Int {
+            switch normalized(profile.appProfile) {
+            case "codex":
+                return 0
+            case "chatgpt":
+                return 1
+            case "antigravity":
+                return 2
+            default:
+                return 10
+            }
+        }
+
+        let orderedProfiles = profiles.enumerated().sorted { lhs, rhs in
+            let lhsPriority = priority(for: lhs.element)
+            let rhsPriority = priority(for: rhs.element)
+            if lhsPriority != rhsPriority {
+                return lhsPriority < rhsPriority
+            }
+
+            let lhsName = normalized(lhs.element.appProfile)
+            let rhsName = normalized(rhs.element.appProfile)
+            if lhsName != rhsName {
+                return lhsName < rhsName
+            }
+            return lhs.offset < rhs.offset
+        }
+
+        var occupiedBundleIdentifiers = Set<String>()
+        var seenProfilesWithoutBundleIdentifier = Set<String>()
+        var result: [AppProfileConfig] = []
+        result.reserveCapacity(profiles.count)
+
+        for (_, profile) in orderedProfiles {
+            let bundleIdentifiers = Set(
+                profile.bundleIdentifiers
+                    .map(normalized)
+                    .filter { !$0.isEmpty }
+            )
+
+            if bundleIdentifiers.isEmpty {
+                let profileKey = normalized(profile.appProfile)
+                guard seenProfilesWithoutBundleIdentifier.insert(profileKey).inserted else {
+                    continue
+                }
+            } else {
+                guard bundleIdentifiers.isDisjoint(with: occupiedBundleIdentifiers) else {
+                    continue
+                }
+                occupiedBundleIdentifiers.formUnion(bundleIdentifiers)
+            }
+
+            result.append(profile)
+        }
+
+        return result
     }
 
     public init(
@@ -154,7 +217,8 @@ public struct BridgeConfig: Codable, Sendable {
         defaultPermissionMode = try c.decodeIfPresent(PermissionMode.self, forKey: .defaultPermissionMode) ?? .review
         allowAutoMode = try c.decodeIfPresent(Bool.self, forKey: .allowAutoMode) ?? false
         accountGroupId = try c.decodeIfPresent(String.self, forKey: .accountGroupId)
-        appProfiles = try c.decodeIfPresent([AppProfileConfig].self, forKey: .appProfiles) ?? []
+        let decodedProfiles = try c.decodeIfPresent([AppProfileConfig].self, forKey: .appProfiles) ?? []
+        appProfiles = Self.deduplicatedProfiles(decodedProfiles)
         auditLogPath = try c.decodeIfPresent(String.self, forKey: .auditLogPath)
         try validate()
     }

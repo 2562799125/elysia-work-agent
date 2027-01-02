@@ -10,7 +10,7 @@
   "app_profiles": [
     {
       "app_profile": "chatgpt",
-      "bundle_identifiers": ["com.openai.chat", "com.openai.codex"],
+      "bundle_identifiers": ["com.openai.chat"],
       "window_title_hints": [],
       "input_role_hints": ["AXTextArea", "AXTextField", "AXComboBox"],
       "send_role_hints": ["AXButton"],
