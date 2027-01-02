@@ -3,12 +3,39 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import UserNotifications
+import AgentGuiBridgeCore
 
 private final class JSONDictBox: @unchecked Sendable {
     let value: [String: Any]
 
     init(_ value: [String: Any]) {
         self.value = value
+    }
+}
+
+private extension GuiBridgeInfo {
+    init?(json: [String: Any]) {
+        let bridgeID = jsonString(json, "bridge_id", "bridgeId")
+        guard !bridgeID.isEmpty else {
+            return nil
+        }
+        let lastErrorValue = jsonString(json, "last_error", "lastError")
+        self.init(
+            bridgeId: bridgeID,
+            hostName: jsonString(json, "host_name", "hostName"),
+            platform: jsonString(json, "platform", default: "macos"),
+            status: jsonString(json, "status", default: "offline"),
+            activeJobId: jsonString(json, "active_job_id", "activeJobId").isEmpty
+                ? nil
+                : jsonString(json, "active_job_id", "activeJobId"),
+            permissionState: jsonString(json, "permission_state", "permissionState"),
+            lastError: lastErrorValue.isEmpty ? nil : lastErrorValue,
+            capabilities: jsonStringArray(json, "capabilities"),
+            appProfiles: jsonStringArray(json, "app_profiles", "appProfiles"),
+            approvalModes: jsonStringArray(json, "approval_modes", "approvalModes"),
+            heartbeatAgeSeconds: (json["heartbeat_age_seconds"] as? NSNumber)?.doubleValue
+                ?? (json["heartbeatAgeSeconds"] as? NSNumber)?.doubleValue
+        )
     }
 }
 
@@ -55,6 +82,9 @@ private final class JSONDictBox: @unchecked Sendable {
     @Published var apiProviders: [ApiProviderItem] = []
     @Published var pendingReviews: [PendingReviewItem] = []
     @Published var showPendingReviewsSheet: Bool = false
+    @Published var guiBridges: [GuiBridgeInfo] = []
+    @Published var guiBridgeCoordinator: BridgeCoordinator?
+    @Published var lastGuiJobMessage: String = ""
 
     @Published var repoPath: String {
         didSet {
@@ -159,6 +189,32 @@ private final class JSONDictBox: @unchecked Sendable {
         slots.filter(\.isOnline)
     }
 
+    var guiBridgeTargets: [GuiBridgeTargetItem] {
+        let displayNames = [
+            "codex": "mac-codex-gui",
+            "chatgpt": "mac-chatgpt-gui",
+            "antigravity": "mac-antigravity-gui"
+        ]
+        let targets = guiBridges
+            .filter(\.isOnline)
+            .flatMap { bridge -> [GuiBridgeTargetItem] in
+                bridge.appProfiles.compactMap { profile -> GuiBridgeTargetItem? in
+                    let normalizedProfile = profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard let displayName = displayNames[normalizedProfile] else {
+                        return nil
+                    }
+                    return GuiBridgeTargetItem(
+                        id: "\(bridge.bridgeId):\(normalizedProfile)",
+                        bridgeId: bridge.bridgeId,
+                        appProfile: normalizedProfile,
+                        displayName: displayName,
+                        isOnline: true
+                    )
+                }
+            }
+        return targets.isEmpty ? GuiBridgeTargetItem.duoDefaults : targets
+    }
+
     var detailSlot: AgentSlot? {
         guard let detailSlotId else {
             return nil
@@ -236,6 +292,7 @@ private final class JSONDictBox: @unchecked Sendable {
             connectionState = .connected
             await refreshAll()
             connectWebSocket()
+            startEmbeddedGuiBridgeIfNeeded()
             return
         }
 
@@ -257,6 +314,7 @@ private final class JSONDictBox: @unchecked Sendable {
                 connectionState = .connected
                 await refreshAll()
                 connectWebSocket()
+                startEmbeddedGuiBridgeIfNeeded()
                 return
             }
             do {
@@ -271,6 +329,8 @@ private final class JSONDictBox: @unchecked Sendable {
     }
 
     func stopManagedBackend() {
+        guiBridgeCoordinator?.stop()
+        guiBridgeCoordinator = nil
         guard backendManaged else {
             return
         }
@@ -383,6 +443,83 @@ private final class JSONDictBox: @unchecked Sendable {
             result = String(result[..<comment]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return result
+    }
+
+    // MARK: - Embedded GUI Bridge
+
+    func startEmbeddedGuiBridgeIfNeeded() {
+        guard !hubToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        guard let masterURL = embeddedGuiBridgeMasterURL,
+              isLoopbackHost(urlString: masterURL.absoluteString) else {
+            return
+        }
+
+        if let coordinator = guiBridgeCoordinator {
+            coordinator.refreshAccessibilityStatus()
+            if coordinator.connectionState == .disconnected || coordinator.connectionState == .failed {
+                coordinator.start()
+            }
+            return
+        }
+
+        var config = loadEmbeddedGuiBridgeConfig() ?? BridgeConfig(
+            bridgeId: "bridge-macos-local",
+            masterURL: masterURL,
+            hubToken: hubToken,
+            defaultPermissionMode: .review,
+            allowAutoMode: false,
+            appProfiles: Self.defaultEmbeddedGuiProfiles()
+        )
+        config.masterURL = masterURL
+        config.hubToken = hubToken
+        config.defaultPermissionMode = .review
+        config.allowAutoMode = false
+        if config.bridgeId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            config.bridgeId = "bridge-macos-local"
+        }
+        if config.appProfiles.isEmpty {
+            config.appProfiles = Self.defaultEmbeddedGuiProfiles()
+        }
+        guard (try? config.validate()) != nil else {
+            lastGuiJobMessage = "GUI Bridge 配置无效，仅允许 loopback Master WebSocket"
+            return
+        }
+
+        let coordinator = BridgeCoordinator(config: config)
+        guiBridgeCoordinator = coordinator
+        coordinator.start()
+    }
+
+    private var embeddedGuiBridgeMasterURL: URL? {
+        guard var components = URLComponents(string: serverURLString),
+              isLoopbackHost(urlString: serverURLString) else {
+            return nil
+        }
+        components.scheme = "ws"
+        components.path = "/ws/gui-bridge"
+        components.query = nil
+        return components.url
+    }
+
+    private func loadEmbeddedGuiBridgeConfig() -> BridgeConfig? {
+        let configURL = expandedRepoPath
+            .appendingPathComponent("mac_gui_bridge", isDirectory: true)
+            .appendingPathComponent("config.json", isDirectory: false)
+        guard FileManager.default.fileExists(atPath: configURL.path),
+              let config = try? BridgeConfig.load(from: configURL) else {
+            return nil
+        }
+        return config
+    }
+
+    private static func defaultEmbeddedGuiProfiles() -> [AppProfileConfig] {
+        [
+            AppProfileConfig(appProfile: "chatgpt", bundleIdentifiers: ["com.openai.codex"]),
+            AppProfileConfig(appProfile: "codex", bundleIdentifiers: ["com.openai.codex"]),
+            AppProfileConfig(appProfile: "antigravity", bundleIdentifiers: ["com.google.antigravity"])
+        ]
     }
 
     // MARK: - WebSocket client
@@ -765,6 +902,7 @@ private final class JSONDictBox: @unchecked Sendable {
         async let chatsTask = loadChats()
         async let desktopDirsTask = loadDesktopDirs()
         async let remoteInfoTask = loadRemoteInfo()
+        async let guiBridgesTask = refreshGuiBridges()
 
         await stateTask
         await bindingsTask
@@ -772,7 +910,111 @@ private final class JSONDictBox: @unchecked Sendable {
         await chatsTask
         await desktopDirsTask
         await remoteInfoTask
+        await guiBridgesTask
         await refreshPendingReviews()
+    }
+
+    func refreshGuiBridges() async {
+        do {
+            let response = try await requestJSON(path: "/api/gui-bridges", method: "GET")
+            guiBridges = jsonArray(response, "bridges").compactMap { value in
+                guard let dictionary = value as? [String: Any] else {
+                    return nil
+                }
+                return GuiBridgeInfo(json: dictionary)
+            }
+        } catch {
+            lastGuiJobMessage = "刷新 GUI Bridge 状态失败：\(redacted(error.localizedDescription))"
+        }
+    }
+
+    func submitGuiBridgeMessage(bridgeId: String, appProfile: String, prompt: String) async {
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBridgeID = bridgeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedProfile = appProfile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmedPrompt.isEmpty else {
+            recordGuiJobMessage("GUI Bridge 未发送：提示内容为空", source: trimmedBridgeID, isError: true)
+            return
+        }
+        guard !trimmedBridgeID.isEmpty, !normalizedProfile.isEmpty else {
+            recordGuiJobMessage("GUI Bridge 未发送：目标 Bridge 或 appProfile 无效", source: trimmedBridgeID, isError: true)
+            return
+        }
+
+        do {
+            let response = try await requestJSON(
+                path: "/api/gui-bridges/jobs",
+                method: "POST",
+                body: [
+                    "bridge_id": trimmedBridgeID,
+                    "target": ["app_profile": normalizedProfile],
+                    "prompt": trimmedPrompt,
+                    "permission_mode": PermissionMode.review.rawValue,
+                    "requires_user_approval": true,
+                    "timeout_seconds": 120,
+                    "idempotency_key": UUID().uuidString
+                ]
+            )
+            let job = jsonDict(response, "job")
+            let jobID = jsonString(job, "job_id", default: "未知")
+            let status = jsonString(job, "status", default: "pending_approval")
+            let duplicate = jsonBool(response, "duplicate")
+            let duplicateText = duplicate ? "（幂等键已存在，复用原任务）" : ""
+            recordGuiJobMessage(
+                "GUI Bridge 任务已提交：\(jobID)，\(normalizedProfile)，状态 \(status)\(duplicateText)",
+                source: trimmedBridgeID,
+                isError: false
+            )
+        } catch {
+            let message = guiBridgeErrorMessage(error)
+            recordGuiJobMessage("GUI Bridge 提交失败：\(message)", source: trimmedBridgeID, isError: true)
+        }
+    }
+
+    func cancelGuiBridgeJob(jobId: String) async {
+        let trimmedJobID = jobId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedJobID.isEmpty else {
+            return
+        }
+        do {
+            let response = try await requestJSON(
+                path: "/api/gui-bridges/jobs/\(pathComponent(trimmedJobID))/cancel",
+                method: "POST",
+                body: ["reason": "user_cancelled"]
+            )
+            let job = jsonDict(response, "job")
+            let status = jsonString(job, "status", default: "cancelled")
+            recordGuiJobMessage(
+                "GUI Bridge 任务已取消：\(trimmedJobID)，状态 \(status)",
+                source: jsonString(job, "bridge_id", default: "GUI Bridge"),
+                isError: false
+            )
+        } catch {
+            let message = guiBridgeErrorMessage(error)
+            recordGuiJobMessage("GUI Bridge 取消失败：\(message)", source: "GUI Bridge", isError: true)
+        }
+    }
+
+    private func recordGuiJobMessage(_ message: String, source: String, isError: Bool) {
+        let safeMessage = redacted(message)
+        lastGuiJobMessage = safeMessage
+        duoEvents.append(
+            DuoEvent(
+                source: source.isEmpty ? "GUI Bridge" : source,
+                kind: "gui-bridge",
+                text: safeMessage,
+                isError: isError
+            )
+        )
+        duoEvents = Array(duoEvents.suffix(200))
+        showToast(safeMessage, isError: isError)
+    }
+
+    private func guiBridgeErrorMessage(_ error: Error) -> String {
+        if let storeError = error as? StoreError {
+            return storeError.localizedDescription
+        }
+        return redacted(error.localizedDescription)
     }
 
     func refreshPendingReviews() async {
@@ -1865,7 +2107,13 @@ private final class JSONDictBox: @unchecked Sendable {
     private func httpError(status: Int, data: Data) -> StoreError {
         var message = ""
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            message = jsonString(object, "detail", "error", "message")
+            if let detail = object["detail"] as? [String: Any] {
+                let code = jsonString(detail, "error_code", "code")
+                let detailMessage = jsonString(detail, "message", "error", "detail")
+                message = [code, detailMessage].filter { !$0.isEmpty }.joined(separator: ": ")
+            } else {
+                message = jsonString(object, "detail", "error", "message")
+            }
         } else if let text = String(data: data, encoding: .utf8) {
             message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }

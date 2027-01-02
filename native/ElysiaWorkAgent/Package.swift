@@ -2,6 +2,10 @@
 
 import PackageDescription
 
+let packageDependencies: [Package.Dependency] = [
+    .package(path: "../../mac_gui_bridge")
+]
+
 let package = Package(
     name: "ElysiaWorkAgent",
     platforms: [
@@ -13,9 +17,13 @@ let package = Package(
             targets: ["ElysiaWorkAgent"]
         )
     ],
+    dependencies: packageDependencies,
     targets: [
         .executableTarget(
-            name: "ElysiaWorkAgent"
+            name: "ElysiaWorkAgent",
+            dependencies: [
+                .product(name: "AgentGuiBridgeCore", package: "mac_gui_bridge")
+            ]
         )
     ]
 )

@@ -1016,7 +1016,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .frame(width: 680, height: 620)
+        .frame(minWidth: 780, idealWidth: 820, maxWidth: 960, minHeight: 640, idealHeight: 700)
         .background(StarryTheme.bg)
         .onAppear {
             selectedRepoPath = store.repoPath
@@ -1119,17 +1119,16 @@ struct SettingsView: View {
 
     private var cliAccountsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("本地 CLI 订阅账号")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(StarryTheme.textPrimary)
-                    Text("支持同平台保存多个隔离账号；开启「同号互斥」后，若本机对应桌面端正在运行则禁止启动 CLI，避免封号。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(StarryTheme.textSecondary)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("本地 CLI 订阅账号")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                Text("支持同平台保存多个隔离账号；开启「同号互斥」后，若本机对应桌面端正在运行则禁止启动 CLI，避免封号。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(alignment: .center, spacing: 8) {
                     Picker("类型筛选", selection: $accountKindFilter) {
                         Text("全部").tag("all")
                         Text("Agent GUI 端").tag("gui")
@@ -1137,7 +1136,8 @@ struct SettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 260)
+                    .frame(minWidth: 210, idealWidth: 260, maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
 
                     Button {
                         Task { await store.discoverLocalAccounts() }
@@ -1146,6 +1146,7 @@ struct SettingsView: View {
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.bordered)
+                    .fixedSize()
 
                     Button {
                         Task { await store.refreshCliAccounts() }
@@ -1154,6 +1155,7 @@ struct SettingsView: View {
                             .font(.system(size: 11))
                     }
                     .buttonStyle(.bordered)
+                    .fixedSize()
                 }
             }
 
@@ -1183,10 +1185,12 @@ struct SettingsView: View {
                         Text("Gemini CLI").tag("gemini")
                         Text("WorkBuddy").tag("codebuddy")
                     }
-                    .frame(width: 190)
+                    .frame(minWidth: 170, idealWidth: 190, maxWidth: 220)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     TextField("账号别名（如：主力号 / 备用号2）", text: $newCliLabel)
                         .textFieldStyle(.roundedBorder)
+                        .layoutPriority(1)
                 }
 
                 HStack(spacing: 10) {
@@ -1213,7 +1217,7 @@ struct SettingsView: View {
                 }
 
                 if newCliEndpointKind == "cli" {
-                    HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Toggle("创建独立隔离配置目录（推荐，支持同平台多账号）", isOn: $newCliIsolated)
                             .font(.system(size: 11))
                         Toggle("与桌面 GUI 共用同一账号（启用防封互斥）", isOn: $newCliSharesGui)

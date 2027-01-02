@@ -1,10 +1,12 @@
 import SwiftUI
+import AgentGuiBridgeCore
 
 // MARK: - Duo view
 
 struct DuoView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var draft = ""
+    @State private var manualCopyReply = ""
 
     private let emptyStateMessage = "双端交流用于跨桌面端 Agent（MCP 桌面端 / 节点通道）协同派发。左侧选发起端，右侧勾选执行端，可直接并发下发指令。"
 
@@ -29,6 +31,10 @@ struct DuoView: View {
             ensureDuoSelection()
             if store.connectionState != .connected {
                 Task { _ = await store.ensureBackendRunning() }
+            }
+            Task {
+                await store.refreshGuiBridges()
+                store.startEmbeddedGuiBridgeIfNeeded()
             }
         }
         .onChange(of: store.defaultPlanner) { _, _ in
@@ -358,6 +364,8 @@ struct DuoView: View {
 
     private var targetsColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
+            guiBridgePanel
+
             HStack(spacing: 8) {
                 columnTitle("执行端集合", icon: "person.3")
                 Spacer(minLength: 0)
@@ -404,6 +412,8 @@ struct DuoView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    guiBridgeTargetsSection
+
                     if onlineTargetSlots.isEmpty && offlineSelectedTargetSlots.isEmpty {
                         Text("当前没有在线执行端。连接节点后会显示可勾选卡片。")
                             .font(.system(size: 10))
@@ -428,6 +438,96 @@ struct DuoView: View {
         .padding(14)
         .background(StarryTheme.card.opacity(0.65))
         .overlay(RoundedRectangle(cornerRadius: 11).stroke(StarryTheme.border))
+    }
+
+    @ViewBuilder
+    private var guiBridgePanel: some View {
+        if let coordinator = store.guiBridgeCoordinator {
+            EmbeddedGuiBridgePanel(
+                store: store,
+                coordinator: coordinator,
+                manualCopyReply: $manualCopyReply
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                Label("本机 GUI Bridge（macOS 辅助功能）", systemImage: "accessibility")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                Text("等待本机 Bridge 配置或 HUB_TOKEN。当前仅允许 loopback Master WebSocket。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(StarryTheme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(StarryTheme.sidebarBg)
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
+        }
+    }
+
+    private var guiBridgeTargetsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("GUI 桌面端节点（GUI·AX）", systemImage: "macwindow.on.rectangle")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(StarryTheme.textPrimary)
+            ForEach(store.guiBridgeTargets) { target in
+                guiBridgeTargetCard(target)
+            }
+        }
+        .padding(10)
+        .background(StarryTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
+    }
+
+    private func guiBridgeTargetCard(_ target: GuiBridgeTargetItem) -> some View {
+        let promptIsEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(target.isOnline ? StarryTheme.green : StarryTheme.textMuted)
+                    .frame(width: 8, height: 8)
+                Text(target.displayName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(StarryTheme.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                duoPill("GUI·AX", color: StarryTheme.accent)
+            }
+
+            Text(target.isOnline ? "在线 · \(target.appProfile)" : "离线 · \(target.appProfile)")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(target.isOnline ? StarryTheme.green : StarryTheme.textMuted)
+
+            HStack(spacing: 7) {
+                Button("发到 GUI") {
+                    let content = draft
+                    Task {
+                        await store.submitGuiBridgeMessage(
+                            bridgeId: target.bridgeId,
+                            appProfile: target.appProfile,
+                            prompt: content
+                        )
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.accent)
+                .disabled(!target.isOnline || promptIsEmpty)
+
+                Button("打开软件") {
+                    let app = target.appProfile.lowercased() == "chatgpt" ? "codex" : target.appProfile
+                    Task {
+                        await store.openLocalApp(app, fromDuo: true)
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.system(size: 9, weight: .medium))
+            .controlSize(.small)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(StarryTheme.sidebarBg)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.border))
     }
 
     private var onlineTargetSlots: [AgentSlot] {
@@ -571,6 +671,189 @@ struct DuoView: View {
         Task {
             await store.sendDuoToSource(content)
         }
+    }
+}
+
+private struct EmbeddedGuiBridgePanel: View {
+    @ObservedObject var store: WorkbenchStore
+    @ObservedObject var coordinator: BridgeCoordinator
+    @Binding var manualCopyReply: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("本机 GUI Bridge（macOS 辅助功能）", systemImage: "accessibility")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(StarryTheme.textPrimary)
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(connectionColor)
+                    .frame(width: 8, height: 8)
+                Text("连接：\(coordinator.connectionState.rawValue)")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                Spacer(minLength: 0)
+                Text(coordinator.accessibilityTrusted ? "辅助功能已授权" : "辅助功能未授权")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(coordinator.accessibilityTrusted ? StarryTheme.green : StarryTheme.rose)
+            }
+
+            HStack(spacing: 7) {
+                Button("刷新权限") {
+                    coordinator.refreshAccessibilityStatus()
+                }
+                .buttonStyle(.bordered)
+
+                Button("打开辅助功能设置") {
+                    coordinator.provider.openAccessibilitySettings()
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.system(size: 9, weight: .medium))
+            .controlSize(.small)
+
+            if let approval = coordinator.pendingApproval {
+                pendingApprovalCard(approval)
+            }
+
+            if let manualJob = coordinator.manualCopyJob {
+                manualCopyCard(manualJob)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                if let errorCode = coordinator.lastErrorCode {
+                    Text("lastErrorCode：\(errorCode.rawValue)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(StarryTheme.rose)
+                }
+                if !coordinator.statusText.isEmpty {
+                    Text("状态：\(coordinator.statusText)")
+                        .font(.system(size: 9))
+                        .foregroundStyle(StarryTheme.textMuted)
+                        .lineLimit(2)
+                }
+            }
+
+            if !store.lastGuiJobMessage.isEmpty {
+                Text(store.lastGuiJobMessage)
+                    .font(.system(size: 9))
+                    .foregroundStyle(StarryTheme.textSecondary)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(StarryTheme.sidebarBg)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
+    }
+
+    private func pendingApprovalCard(_ job: GuiJob) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("待审批 GUI 任务", systemImage: "exclamationmark.shield.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(StarryTheme.amber)
+            statusLine("目标", job.target.appProfile)
+            statusLine("窗口", coordinator.targetWindowTitle)
+            Text(promptPreview(job.prompt))
+                .font(.system(size: 10))
+                .foregroundStyle(StarryTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+            HStack(spacing: 6) {
+                Button("批准发送") {
+                    coordinator.approvePending()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(StarryTheme.green)
+
+                Button("拒绝") {
+                    coordinator.rejectPending()
+                }
+                .buttonStyle(.bordered)
+
+                Button("取消任务") {
+                    let jobID = job.jobId
+                    coordinator.cancelActive()
+                    Task {
+                        await store.cancelGuiBridgeJob(jobId: jobID)
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+            .font(.system(size: 9, weight: .semibold))
+            .controlSize(.small)
+        }
+        .padding(9)
+        .background(StarryTheme.amber.opacity(0.12))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.amber.opacity(0.7), lineWidth: 1.5))
+    }
+
+    private func manualCopyCard(_ job: GuiJob) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("需要人工复制回复", systemImage: "doc.on.clipboard")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(StarryTheme.accent)
+            Text("任务 \(job.jobId) 未自动识别回复，请粘贴目标软件中的完整回复。")
+                .font(.system(size: 9))
+                .foregroundStyle(StarryTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("粘贴人工复制的回复…", text: $manualCopyReply, axis: .vertical)
+                .lineLimit(2...5)
+                .textFieldStyle(.plain)
+                .padding(7)
+                .background(StarryTheme.card)
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StarryTheme.borderStrong))
+            Button("提交人工复制回复") {
+                let reply = manualCopyReply
+                coordinator.submitManualCopyReply(reply)
+                if !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    manualCopyReply = ""
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(StarryTheme.accent)
+            .font(.system(size: 9, weight: .semibold))
+            .controlSize(.small)
+        }
+        .padding(9)
+        .background(StarryTheme.accent.opacity(0.09))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(StarryTheme.accent.opacity(0.55)))
+    }
+
+    private var connectionColor: Color {
+        switch coordinator.connectionState {
+        case .connected:
+            return StarryTheme.green
+        case .connecting:
+            return StarryTheme.amber
+        case .failed:
+            return StarryTheme.rose
+        case .disconnected:
+            return StarryTheme.textMuted
+        }
+    }
+
+    private func statusLine(_ title: String, _ value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(StarryTheme.textMuted)
+            Text(value.isEmpty ? "未提供" : value)
+                .font(.system(size: 10))
+                .foregroundStyle(StarryTheme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private func promptPreview(_ prompt: String) -> String {
+        let limit = 180
+        guard prompt.count > limit else {
+            return "提示：\(prompt)"
+        }
+        return "提示：\(prompt.prefix(limit))…（内容过长，已截断）"
     }
 }
 

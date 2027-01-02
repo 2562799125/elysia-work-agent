@@ -14,6 +14,10 @@ public final class MasterConnection: NSObject, @unchecked Sendable {
     private var session: URLSession!
     private var receiveTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
+    private var shouldReconnect = false
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
+    private let reconnectBackoffSeconds: [UInt64] = [2, 5, 10, 20, 30]
     private let stateLock = NSLock()
 
     public init(config: BridgeConfig) {
@@ -26,23 +30,55 @@ public final class MasterConnection: NSObject, @unchecked Sendable {
         guard isLoopbackHost(urlString: config.masterURL.absoluteString) else {
             throw BridgeError(code: .unsupported, message: "Non-loopback Master URL rejected")
         }
+
+        receiveTask?.cancel()
+        heartbeatTask?.cancel()
+        task?.cancel(with: .goingAway, reason: nil)
+        receiveTask = nil
+        heartbeatTask = nil
+        task = nil
+
         updateState(.connecting)
         var request = URLRequest(url: config.masterURL)
         request.setValue("Bearer \(config.hubToken)", forHTTPHeaderField: "Authorization")
         let socket = session.webSocketTask(with: request)
         task = socket
         socket.resume()
-        updateState(.connected)
-        try await sendRegister()
+
+        do {
+            try await sendRegister()
+        } catch {
+            socket.cancel(with: .goingAway, reason: nil)
+            if task === socket {
+                task = nil
+            }
+            updateState(.failed)
+            throw error
+        }
+
+        let pendingReconnect = markConnectionEstablished()
+        pendingReconnect?.cancel()
+
         receiveTask?.cancel()
         heartbeatTask?.cancel()
+        updateState(.connected)
         receiveTask = Task { [weak self] in await self?.receiveLoop() }
         heartbeatTask = Task { [weak self] in await self?.heartbeatLoop() }
     }
 
     public func disconnect() {
+        stateLock.lock()
+        shouldReconnect = false
+        reconnectAttempt = 0
+        let pendingReconnect = reconnectTask
+        reconnectTask = nil
+        stateLock.unlock()
+        pendingReconnect?.cancel()
+
         receiveTask?.cancel(); heartbeatTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
+        receiveTask = nil
+        heartbeatTask = nil
         task = nil
         updateState(.disconnected)
     }
@@ -104,14 +140,30 @@ public final class MasterConnection: NSObject, @unchecked Sendable {
 
     private func heartbeatLoop() async {
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 15_000_000_000)
+            } catch {
+                return
+            }
             if Task.isCancelled { return }
-            try? await send(type: "heartbeat", payload: ["bridge_id": .string(config.bridgeId)])
+            do {
+                try await send(type: "heartbeat", payload: ["bridge_id": .string(config.bridgeId)])
+            } catch {
+                if !Task.isCancelled && autoReconnectEnabled {
+                    scheduleReconnect()
+                }
+                return
+            }
         }
     }
 
     private func receiveLoop() async {
-        guard let task else { return }
+        guard let task else {
+            if autoReconnectEnabled {
+                scheduleReconnect()
+            }
+            return
+        }
         do {
             while !Task.isCancelled {
                 let message = try await task.receive()
@@ -130,6 +182,72 @@ public final class MasterConnection: NSObject, @unchecked Sendable {
         } catch {
             if !Task.isCancelled { updateState(.failed) }
         }
+
+        if !Task.isCancelled && autoReconnectEnabled {
+            scheduleReconnect()
+        }
+    }
+
+    private var autoReconnectEnabled: Bool {
+        stateLock.lock()
+        let enabled = shouldReconnect
+        stateLock.unlock()
+        return enabled
+    }
+
+    private func markConnectionEstablished() -> Task<Void, Never>? {
+        stateLock.lock()
+        shouldReconnect = true
+        reconnectAttempt = 0
+        let pendingReconnect = reconnectTask
+        reconnectTask = nil
+        stateLock.unlock()
+        return pendingReconnect
+    }
+
+    private func scheduleReconnect() {
+        stateLock.lock()
+        guard shouldReconnect, reconnectTask == nil else {
+            stateLock.unlock()
+            return
+        }
+
+        let index = min(reconnectAttempt, reconnectBackoffSeconds.count - 1)
+        let delay = reconnectBackoffSeconds[index]
+        reconnectAttempt = min(reconnectAttempt + 1, reconnectBackoffSeconds.count - 1)
+        let reconnect = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.beginReconnectAttempt() else { return }
+            do {
+                try await self.connect()
+            } catch {
+                guard !Task.isCancelled, self.autoReconnectEnabled else { return }
+                self.updateState(.failed)
+                self.scheduleReconnect()
+            }
+        }
+        reconnectTask = reconnect
+        stateLock.unlock()
+
+        receiveTask?.cancel()
+        heartbeatTask?.cancel()
+        receiveTask = nil
+        heartbeatTask = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        updateState(.failed)
+    }
+
+    private func beginReconnectAttempt() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard shouldReconnect else { return false }
+        reconnectTask = nil
+        return true
     }
 
     private func dispatch(_ envelope: BridgeEnvelope) {

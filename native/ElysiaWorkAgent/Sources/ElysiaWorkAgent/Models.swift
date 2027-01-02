@@ -4,13 +4,168 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v3.00"
+    static let displayName = "elysia work agent v3.01"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "3.00"
+    static let shortVersion = "3.01"
     static let build = "12"
-    static let tag = "v3.00"
-    static let versionBadge = "v3.00"
+    static let tag = "v3.01"
+    static let versionBadge = "v3.01"
     static let versionLabel = versionBadge
+}
+
+// MARK: - GUI Bridge models
+
+struct GuiBridgeInfo: Codable, Identifiable, Hashable {
+    let bridgeId: String
+    let hostName: String
+    let platform: String
+    let status: String
+    let activeJobId: String?
+    let permissionState: String
+    let lastError: String?
+    let capabilities: [String]
+    let appProfiles: [String]
+    let approvalModes: [String]
+    let heartbeatAgeSeconds: Double?
+
+    var id: String { bridgeId }
+
+    var isOnline: Bool {
+        ["online", "connected", "busy"].contains(status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    init(
+        bridgeId: String,
+        hostName: String = "",
+        platform: String = "macos",
+        status: String = "offline",
+        activeJobId: String? = nil,
+        permissionState: String = "",
+        lastError: String? = nil,
+        capabilities: [String] = [],
+        appProfiles: [String] = [],
+        approvalModes: [String] = [],
+        heartbeatAgeSeconds: Double? = nil
+    ) {
+        self.bridgeId = bridgeId
+        self.hostName = hostName
+        self.platform = platform
+        self.status = status
+        self.activeJobId = activeJobId
+        self.permissionState = permissionState
+        self.lastError = lastError
+        self.capabilities = capabilities
+        self.appProfiles = appProfiles
+        self.approvalModes = approvalModes
+        self.heartbeatAgeSeconds = heartbeatAgeSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case bridgeId = "bridge_id"
+        case hostName = "host_name"
+        case platform
+        case status
+        case activeJobId = "active_job_id"
+        case permissionState = "permission_state"
+        case lastError = "last_error"
+        case capabilities
+        case appProfiles = "app_profiles"
+        case approvalModes = "approval_modes"
+        case heartbeatAgeSeconds = "heartbeat_age_seconds"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bridgeId = try container.decodeIfPresent(String.self, forKey: .bridgeId) ?? ""
+        hostName = try container.decodeIfPresent(String.self, forKey: .hostName) ?? ""
+        platform = try container.decodeIfPresent(String.self, forKey: .platform) ?? "macos"
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "offline"
+        activeJobId = try container.decodeIfPresent(String.self, forKey: .activeJobId)
+        permissionState = try container.decodeIfPresent(String.self, forKey: .permissionState) ?? ""
+        lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+        capabilities = try container.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        appProfiles = try container.decodeIfPresent([String].self, forKey: .appProfiles) ?? []
+        approvalModes = try container.decodeIfPresent([String].self, forKey: .approvalModes) ?? []
+        heartbeatAgeSeconds = try container.decodeIfPresent(Double.self, forKey: .heartbeatAgeSeconds)
+    }
+}
+
+struct GuiBridgeJobInfo: Codable, Identifiable, Hashable {
+    let jobId: String
+    let bridgeId: String
+    let appProfile: String
+    let status: String
+    let errorCode: String?
+    let errorMessage: String?
+    let replyText: String?
+    let promptPreview: String?
+
+    var id: String { jobId }
+
+    init(
+        jobId: String,
+        bridgeId: String,
+        appProfile: String = "",
+        status: String = "queued",
+        errorCode: String? = nil,
+        errorMessage: String? = nil,
+        replyText: String? = nil,
+        promptPreview: String? = nil
+    ) {
+        self.jobId = jobId
+        self.bridgeId = bridgeId
+        self.appProfile = appProfile
+        self.status = status
+        self.errorCode = errorCode
+        self.errorMessage = errorMessage
+        self.replyText = replyText
+        self.promptPreview = promptPreview
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case jobId = "job_id"
+        case bridgeId = "bridge_id"
+        case appProfile = "app_profile"
+        case status
+        case errorCode = "error_code"
+        case errorMessage = "error_message"
+        case replyText = "reply_text"
+        case promptPreview = "prompt_preview"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        jobId = try container.decodeIfPresent(String.self, forKey: .jobId) ?? ""
+        bridgeId = try container.decodeIfPresent(String.self, forKey: .bridgeId) ?? ""
+        appProfile = try container.decodeIfPresent(String.self, forKey: .appProfile) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "queued"
+        errorCode = try container.decodeIfPresent(String.self, forKey: .errorCode)
+        errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
+        replyText = try container.decodeIfPresent(String.self, forKey: .replyText)
+        promptPreview = try container.decodeIfPresent(String.self, forKey: .promptPreview)
+    }
+}
+
+struct GuiBridgeTargetItem: Codable, Identifiable, Hashable {
+    let id: String
+    let bridgeId: String
+    let appProfile: String
+    let displayName: String
+    let isOnline: Bool
+
+    static let duoDefaults: [GuiBridgeTargetItem] = [
+        GuiBridgeTargetItem(id: "mac-codex-gui", bridgeId: "bridge-macos-local", appProfile: "codex", displayName: "mac-codex-gui", isOnline: false),
+        GuiBridgeTargetItem(id: "mac-chatgpt-gui", bridgeId: "bridge-macos-local", appProfile: "chatgpt", displayName: "mac-chatgpt-gui", isOnline: false),
+        GuiBridgeTargetItem(id: "mac-antigravity-gui", bridgeId: "bridge-macos-local", appProfile: "antigravity", displayName: "mac-antigravity-gui", isOnline: false)
+    ]
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case bridgeId = "bridge_id"
+        case appProfile = "app_profile"
+        case displayName = "display_name"
+        case isOnline = "is_online"
+    }
 }
 
 // MARK: - Navigation and connection state
