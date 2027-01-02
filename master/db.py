@@ -186,6 +186,7 @@ class Database:
                     account_source TEXT NOT NULL DEFAULT 'official',
                     relay_url TEXT NOT NULL DEFAULT '',
                     profile_dir TEXT NOT NULL DEFAULT '',
+                    account_group_id TEXT NOT NULL DEFAULT '',
                     shares_gui_account INTEGER NOT NULL DEFAULT 1,
                     gui_app_name TEXT NOT NULL DEFAULT '',
                     is_active INTEGER NOT NULL DEFAULT 0,
@@ -197,6 +198,28 @@ class Database:
                     updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_cli_accounts_platform ON cli_accounts(platform, is_active DESC, created_at ASC);
+                CREATE TABLE IF NOT EXISTS gui_bridges (
+                    bridge_id TEXT PRIMARY KEY, host_name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'macos',
+                    capabilities_json TEXT NOT NULL DEFAULT '[]', app_profiles_json TEXT NOT NULL DEFAULT '[]',
+                    approval_modes_json TEXT NOT NULL DEFAULT '["review"]', status TEXT NOT NULL DEFAULT 'offline',
+                    active_job_id TEXT NOT NULL DEFAULT '', permission_state TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '', last_seen REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_gui_bridges_status ON gui_bridges(status, last_seen DESC);
+                CREATE TABLE IF NOT EXISTS gui_jobs (
+                    job_id TEXT PRIMARY KEY, bridge_id TEXT NOT NULL, external_session_id TEXT NOT NULL DEFAULT '',
+                    chat_id TEXT NOT NULL DEFAULT '', app_profile TEXT NOT NULL, bundle_id TEXT NOT NULL DEFAULT '',
+                    window_title TEXT NOT NULL DEFAULT '', account_id TEXT NOT NULL DEFAULT '', account_group_id TEXT NOT NULL DEFAULT '',
+                    prompt_hash TEXT NOT NULL DEFAULT '', prompt_preview TEXT NOT NULL DEFAULT '', prompt_len INTEGER NOT NULL DEFAULT 0,
+                    permission_mode TEXT NOT NULL DEFAULT 'review', requires_user_approval INTEGER NOT NULL DEFAULT 1,
+                    timeout_seconds INTEGER NOT NULL DEFAULT 300, idempotency_key TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'queued', target_app TEXT NOT NULL DEFAULT '', reply_text TEXT NOT NULL DEFAULT '',
+                    reply_hash TEXT NOT NULL DEFAULT '', reply_len INTEGER NOT NULL DEFAULT 0, error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '', retryable INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL, started_at REAL, finished_at REAL, updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_gui_jobs_bridge_status ON gui_jobs(bridge_id, status, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_gui_jobs_chat ON gui_jobs(chat_id, created_at DESC);
                 """
             )
             conn.execute("BEGIN IMMEDIATE")
@@ -227,9 +250,11 @@ class Database:
                 ("endpoint_kind", "TEXT NOT NULL DEFAULT 'cli'"),
                 ("account_source", "TEXT NOT NULL DEFAULT 'official'"),
                 ("relay_url", "TEXT NOT NULL DEFAULT ''"),
+                ("account_group_id", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in cli_account_columns:
                     conn.execute(f"ALTER TABLE cli_accounts ADD COLUMN {column} {definition}")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_cli_accounts_group ON cli_accounts(account_group_id, shares_gui_account, is_active)")
             # Version 1 imports legacy keys once. Deleting the final provider
             # from the UI must not resurrect credentials on the next restart.
             if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -459,6 +484,176 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute("""INSERT INTO audit_logs(created_at,event,device_id,slot_id,task_id,risk,detail,operator)
                             VALUES(?,?,?,?,?,?,?,?)""", (time.time(), event, device_id, slot_id, task_id, risk, detail, operator or 'operator'))
+
+    # ----- GUI Bridge v3 persistence -------------------------------------
+
+    @staticmethod
+    def _gui_json(value: Any) -> str:
+        if value is None:
+            value = []
+        return _json(value if not isinstance(value, tuple) else list(value))
+
+    @staticmethod
+    def _gui_bridge_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if not row:
+            return None
+        item = dict(row)
+        for key in ("capabilities_json", "app_profiles_json", "approval_modes_json"):
+            raw = item.pop(key, "[]")
+            try:
+                item[key[:-5]] = json.loads(raw) if isinstance(raw, str) else (raw or [])
+            except (TypeError, ValueError):
+                item[key[:-5]] = []
+        return item
+
+    @staticmethod
+    def _gui_job_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if not row:
+            return None
+        item = dict(row)
+        for key in ("requires_user_approval", "retryable"):
+            item[key] = bool(item.get(key, 0))
+        return item
+
+    def mark_stale_gui_state_offline(self) -> dict[str, int]:
+        """Converge in-flight GUI state after a Master restart."""
+        now = time.time()
+        message = "Master restarted before GUI job finished"
+        with self._lock, self._connect() as conn:
+            bridge_count = conn.execute(
+                "UPDATE gui_bridges SET status='offline', active_job_id='', updated_at=? "
+                "WHERE status IN ('online','busy','connected')", (now,)
+            ).rowcount
+            job_count = conn.execute(
+                "UPDATE gui_jobs SET status='failed', error_code='bridge_shutdown', error_message=?, "
+                "retryable=1, finished_at=?, updated_at=? "
+                "WHERE status IN ('queued','pending_approval','accepted','running')",
+                (message, now, now),
+            ).rowcount
+        return {"bridges": int(bridge_count), "jobs": int(job_count)}
+
+    def upsert_gui_bridge(self, bridge_id: str, *, host_name: str = "", platform: str = "macos",
+                          capabilities: Any = None, app_profiles: Any = None,
+                          approval_modes: Any = None, status: str = "online",
+                          active_job_id: str = "", permission_state: str = "",
+                          last_error: str = "", last_seen: float | None = None) -> dict[str, Any]:
+        now = time.time()
+        seen = now if last_seen is None else float(last_seen)
+        with self._lock, self._connect() as conn:
+            old = conn.execute("SELECT created_at FROM gui_bridges WHERE bridge_id=?", (str(bridge_id),)).fetchone()
+            conn.execute(
+                """INSERT INTO gui_bridges(
+                    bridge_id,host_name,platform,capabilities_json,app_profiles_json,approval_modes_json,
+                    status,active_job_id,permission_state,last_error,last_seen,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(bridge_id) DO UPDATE SET host_name=excluded.host_name, platform=excluded.platform,
+                    capabilities_json=excluded.capabilities_json, app_profiles_json=excluded.app_profiles_json,
+                    approval_modes_json=excluded.approval_modes_json, status=excluded.status,
+                    active_job_id=excluded.active_job_id, permission_state=excluded.permission_state,
+                    last_error=excluded.last_error, last_seen=excluded.last_seen, updated_at=excluded.updated_at""",
+                (str(bridge_id), str(host_name or "")[:256], str(platform or "macos")[:32],
+                 self._gui_json(capabilities), self._gui_json(app_profiles), self._gui_json(approval_modes or ["review"]),
+                 str(status or "offline"), str(active_job_id or ""), str(permission_state or "")[:128],
+                 str(last_error or "")[:4096], seen, float(old[0]) if old else now, now),
+            )
+            row = conn.execute("SELECT * FROM gui_bridges WHERE bridge_id=?", (str(bridge_id),)).fetchone()
+        return self._gui_bridge_row(row)  # type: ignore[return-value]
+
+    def list_gui_bridges(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if status:
+                rows = conn.execute("SELECT * FROM gui_bridges WHERE status=? ORDER BY updated_at DESC, bridge_id", (str(status),)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM gui_bridges ORDER BY updated_at DESC, bridge_id").fetchall()
+            return [self._gui_bridge_row(row) for row in rows if row]  # type: ignore[misc]
+
+    def get_gui_bridge(self, bridge_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM gui_bridges WHERE bridge_id=?", (str(bridge_id),)).fetchone()
+            return self._gui_bridge_row(row)
+
+    def set_gui_bridge_status(self, bridge_id: str, status: str, *, active_job_id: str | None = None,
+                              permission_state: str | None = None, last_error: str | None = None,
+                              last_seen: float | None = None) -> dict[str, Any] | None:
+        fields: dict[str, Any] = {"status": str(status or "offline"), "updated_at": time.time()}
+        if active_job_id is not None: fields["active_job_id"] = str(active_job_id or "")
+        if permission_state is not None: fields["permission_state"] = str(permission_state or "")[:128]
+        if last_error is not None: fields["last_error"] = str(last_error or "")[:4096]
+        if last_seen is not None: fields["last_seen"] = float(last_seen)
+        with self._lock, self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM gui_bridges WHERE bridge_id=?", (str(bridge_id),)).fetchone():
+                return None
+            conn.execute(f"UPDATE gui_bridges SET {', '.join(k+'=?' for k in fields)} WHERE bridge_id=?",
+                         [*fields.values(), str(bridge_id)])
+        return self.get_gui_bridge(bridge_id)
+
+    def create_gui_job(self, *, bridge_id: str, external_session_id: str = "", chat_id: str = "",
+                       app_profile: str, bundle_id: str = "", window_title: str = "",
+                       account_id: str = "", account_group_id: str = "", prompt_hash: str = "",
+                       prompt_preview: str = "", prompt_len: int = 0, permission_mode: str = "review",
+                       requires_user_approval: bool = True, timeout_seconds: int = 300,
+                       idempotency_key: str, status: str = "queued", target_app: str = "",
+                       job_id: str | None = None, created_at: float | None = None) -> dict[str, Any]:
+        now = time.time() if created_at is None else float(created_at)
+        jid = str(job_id or uuid.uuid4().hex)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO gui_jobs(
+                    job_id,bridge_id,external_session_id,chat_id,app_profile,bundle_id,window_title,
+                    account_id,account_group_id,prompt_hash,prompt_preview,prompt_len,permission_mode,
+                    requires_user_approval,timeout_seconds,idempotency_key,status,target_app,reply_text,
+                    reply_hash,reply_len,error_code,error_message,retryable,created_at,started_at,finished_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (jid, str(bridge_id), str(external_session_id or ""), str(chat_id or ""), str(app_profile or ""),
+                 str(bundle_id or ""), str(window_title or ""), str(account_id or ""), str(account_group_id or ""),
+                 str(prompt_hash or ""), str(prompt_preview or "")[:512], int(prompt_len or 0), str(permission_mode or "review"),
+                 int(bool(requires_user_approval)), int(timeout_seconds), str(idempotency_key), str(status or "queued"),
+                 str(target_app or app_profile or ""), "", "", 0, "", "", 0, now, None, None, now),
+            )
+        return self.get_gui_job(jid)  # type: ignore[return-value]
+
+    def get_gui_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM gui_jobs WHERE job_id=?", (str(job_id),)).fetchone()
+            return self._gui_job_row(row)
+
+    def get_gui_job_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM gui_jobs WHERE idempotency_key=?", (str(idempotency_key),)).fetchone()
+            return self._gui_job_row(row)
+
+    def update_gui_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "bridge_id", "external_session_id", "chat_id", "app_profile", "bundle_id", "window_title",
+            "account_id", "account_group_id", "prompt_hash", "prompt_preview", "prompt_len", "permission_mode",
+            "requires_user_approval", "timeout_seconds", "status", "target_app", "reply_text", "reply_hash",
+            "reply_len", "error_code", "error_message", "retryable", "started_at", "finished_at", "updated_at",
+        }
+        vals = {key: value for key, value in fields.items() if key in allowed}
+        if not vals:
+            return self.get_gui_job(job_id)
+        if "requires_user_approval" in vals or "retryable" in vals:
+            for key in ("requires_user_approval", "retryable"):
+                if key in vals: vals[key] = int(bool(vals[key]))
+        if "reply_text" in vals: vals["reply_text"] = str(vals["reply_text"] or "")[:64000]
+        if "prompt_preview" in vals: vals["prompt_preview"] = str(vals["prompt_preview"] or "")[:512]
+        if "error_message" in vals: vals["error_message"] = str(vals["error_message"] or "")[:4096]
+        vals.setdefault("updated_at", time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE gui_jobs SET {', '.join(k+'=?' for k in vals)} WHERE job_id=?",
+                         [*vals.values(), str(job_id)])
+        return self.get_gui_job(job_id)
+
+    def list_gui_jobs_by_bridge(self, bridge_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM gui_jobs WHERE bridge_id=? ORDER BY created_at DESC LIMIT ?",
+                                (str(bridge_id), max(1, min(int(limit), 1000)))).fetchall()
+            return [self._gui_job_row(row) for row in rows if row]  # type: ignore[misc]
+
+    def get_master_chat_by_external_session_id(self, external_session_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM master_chats WHERE external_session_id=? LIMIT 1", (str(external_session_id or ""),)).fetchone()
+            return dict(row) if row else None
 
     def list_local_workspaces(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -907,6 +1102,7 @@ class Database:
         endpoint_kind: str = "cli",
         account_source: str = "official",
         relay_url: str = "",
+        account_group_id: str = "",
     ) -> dict[str, Any]:
         plat = str(platform or "").strip().lower()
         aid = str(account_id or f"cli-{plat}-{uuid.uuid4().hex[:8]}").strip()
@@ -917,16 +1113,16 @@ class Database:
             if active_flag:
                 conn.execute("UPDATE cli_accounts SET is_active=0 WHERE platform=?", (plat,))
             conn.execute(
-                "INSERT INTO cli_accounts(id,platform,label,endpoint_kind,account_source,relay_url,profile_dir,shares_gui_account,gui_app_name,is_active,calls,failures,last_error,last_used_at,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?, ?,0,0,'',NULL,?,?)",
+                "INSERT INTO cli_accounts(id,platform,label,endpoint_kind,account_source,relay_url,profile_dir,account_group_id,shares_gui_account,gui_app_name,is_active,calls,failures,last_error,last_used_at,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?, ?,0,0,'',NULL,?,?)",
                 (aid, plat, str(label).strip() or aid, str(endpoint_kind or "cli").strip().lower(),
                  str(account_source or "official").strip().lower(), str(relay_url or "").strip(), str(profile_dir or "").strip(),
-                 int(bool(shares_gui_account)), str(gui_app_name or "").strip(), active_flag, now, now),
+                 str(account_group_id or "").strip(), int(bool(shares_gui_account)), str(gui_app_name or "").strip(), active_flag, now, now),
             )
         return self.get_cli_account(aid)  # type: ignore[return-value]
 
     def update_cli_account(self, account_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active", "endpoint_kind", "account_source", "relay_url"}
+        allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active", "endpoint_kind", "account_source", "relay_url", "account_group_id"}
         vals: dict[str, Any] = {}
         for k, v in fields.items():
             if k not in allowed:
@@ -935,6 +1131,8 @@ class Database:
                 vals[k] = int(bool(v))
             elif k in {"endpoint_kind", "account_source"}:
                 vals[k] = str(v or "").strip().lower()
+            elif k == "account_group_id":
+                vals[k] = str(v or "").strip()
             else:
                 vals[k] = str(v or "").strip()
         if not vals:

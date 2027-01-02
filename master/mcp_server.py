@@ -38,6 +38,10 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "tail_slot_logs", "description": "查看槽位内存中的最近日志", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 500}}}},
     {"name": "get_task_diff", "description": "查看指定槽位当前工作区的 Git Diff", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}, "subdir": {"type": "string"}}}},
     {"name": "cancel_task", "description": "请求终止指定槽位的当前任务", "inputSchema": {"type": "object", "required": ["slot_id"], "properties": {"slot_id": {"type": "string"}, "task_id": {"type": "string"}}}},
+    {"name": "list_gui_bridges", "description": "查看已注册 GUI Bridge 的状态、能力和支持的应用档案", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "submit_gui_message", "description": "通过 Master 向受控 GUI Bridge 提交消息", "inputSchema": {"type": "object", "required": ["target", "prompt"], "properties": {"target": {"type": "object", "required": ["app_profile"], "properties": {"app_profile": {"type": "string"}}}, "prompt": {"type": "string"}, "permission_mode": {"type": "string", "enum": ["review", "auto"]}, "requires_user_approval": {"type": "boolean"}, "timeout_seconds": {"type": "integer", "minimum": 10, "maximum": 900}, "idempotency_key": {"type": "string"}, "external_session_id": {"type": "string"}, "account_id": {"type": "string"}, "account_group_id": {"type": "string"}}}},
+    {"name": "get_gui_job_status", "description": "查询 GUI Bridge 任务状态和结果摘要", "inputSchema": {"type": "object", "required": ["job_id"], "properties": {"job_id": {"type": "string"}}}},
+    {"name": "cancel_gui_job", "description": "取消 GUI Bridge 任务", "inputSchema": {"type": "object", "required": ["job_id"], "properties": {"job_id": {"type": "string"}, "reason": {"type": "string"}}}},
 ]
 
 
@@ -172,6 +176,29 @@ class MCPBridge:
             if "task_id" in arguments and str(arguments.get("task_id", "")):
                 kwargs["json"] = {"task_id": str(arguments["task_id"])}
             return self._request("POST", f"/api/slots/{quote(slot_id, safe='')}/kill", **kwargs)
+        if name == "list_gui_bridges":
+            return self._request("GET", "/api/gui-bridges")
+        if name == "submit_gui_message":
+            target = arguments.get("target")
+            prompt = str(arguments.get("prompt", ""))
+            if not isinstance(target, dict) or not str(target.get("app_profile", "")).strip() or not prompt.strip():
+                raise ValueError("target.app_profile and prompt are required")
+            payload = {"target": {"app_profile": str(target["app_profile"])}, "prompt": prompt}
+            for key in ("permission_mode", "requires_user_approval", "timeout_seconds", "idempotency_key", "external_session_id", "account_id", "account_group_id", "bridge_id", "chat_id", "bundle_id", "window_title"):
+                if key in arguments:
+                    payload[key] = arguments[key]
+            return self._request("POST", "/api/gui-bridges/jobs", json=payload)
+        if name == "get_gui_job_status":
+            job_id = str(arguments.get("job_id", ""))
+            if not job_id:
+                raise ValueError("job_id is required")
+            return self._request("GET", f"/api/gui-bridges/jobs/{quote(job_id, safe='')}")
+        if name == "cancel_gui_job":
+            job_id = str(arguments.get("job_id", ""))
+            if not job_id:
+                raise ValueError("job_id is required")
+            reason = str(arguments.get("reason", "user_cancelled"))
+            return self._request("POST", f"/api/gui-bridges/jobs/{quote(job_id, safe='')}/cancel", json={"reason": reason})
         raise ValueError(f"unknown tool: {name}")
 
     def dispatch(self, method: str, params: dict[str, Any] | None = None) -> Any:

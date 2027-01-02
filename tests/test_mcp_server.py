@@ -57,6 +57,7 @@ class MCPTests(unittest.TestCase):
         tools = self.bridge.dispatch("tools/list", {})["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
             "list_slots", "list_plugins", "slot_health", "run_slot_command", "start_pipeline", "get_pipeline_status", "list_pending_reviews", "post_pipeline_message", "submit_plan", "submit_review", "resolve_approval", "sync_worker", "get_task_status", "tail_slot_logs", "get_task_diff", "cancel_task",
+            "list_gui_bridges", "submit_gui_message", "get_gui_job_status", "cancel_gui_job",
         })
         self.assertEqual(self.bridge.call_tool("list_slots", {})["slots"][0]["slot_id"], "mac-1")
         self.bridge.call_tool("run_slot_command", {"slot_id": "mac/1", "command": "pytest", "subdir": "src"})

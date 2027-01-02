@@ -34,11 +34,33 @@ from worker.pty_manager import CLI_NAMES
 
 try:
     from .db import Database
+    from .gui_bridge import (
+        HEARTBEAT_TIMEOUT_SECONDS,
+        build_audit_detail,
+        hash_text,
+        is_heartbeat_expired,
+        is_loopback_host,
+        normalize_job_result,
+        redact_sensitive,
+        validate_job_request,
+        validate_register_payload,
+    )
     from .orchestrator import Orchestrator
     from .pool import KeyPool, PoolCoolingError, PoolError, UpstreamError
     from worker.agent_runner import available_agent_backends, canonical_backend
 except ImportError:
     from db import Database
+    from gui_bridge import (
+        HEARTBEAT_TIMEOUT_SECONDS,
+        build_audit_detail,
+        hash_text,
+        is_heartbeat_expired,
+        is_loopback_host,
+        normalize_job_result,
+        redact_sensitive,
+        validate_job_request,
+        validate_register_payload,
+    )
     from orchestrator import Orchestrator
     from pool import KeyPool, PoolCoolingError, PoolError, UpstreamError
     from worker.agent_runner import available_agent_backends, canonical_backend
@@ -65,7 +87,9 @@ def _canonical_slot_display_name(
     lowered = sid.lower()
     backend_values = (str(backend or "").lower(), str(default_backend or "").lower())
     kind = ""
-    if any(value.startswith("mcp:") for value in backend_values):
+    if "mcp:codex-mac" in backend_values:
+        kind = "cli"
+    elif any(value.startswith("mcp:") for value in backend_values):
         kind = "gui"
     elif any(value.startswith("cli:") for value in backend_values):
         kind = "cli"
@@ -512,6 +536,7 @@ PTY_BACKENDS = {"cli:" + name for name in CLI_NAMES}
 class HubState:
     def __init__(self) -> None:
         self.db = Database(DB_PATH)
+        self.db.mark_stale_gui_state_offline()
         # The SQLite-backed provider loader makes CRUD changes effective on the
         # next request without restarting Master. The constructor remains
         # compatible with the legacy API_KEYS/API_BASE_URL fallback.
@@ -533,6 +558,10 @@ class HubState:
         self.dashboard_clients: set[WebSocket] = set()
         self.command_approvals: dict[str, dict[str, Any]] = {}
         self.active_cli_locks: dict[str, dict[str, Any]] = {}
+        self.gui_bridge_sockets: dict[str, WebSocket] = {}
+        self.gui_bridge_last_seen: dict[str, float] = {}
+        self.gui_job_waiters: dict[str, asyncio.Future] = {}
+        self.active_gui_locks: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self.orchestrator = HubOrchestrator(self.db, self.find_slots, self.dispatch_agent_task, self.broadcast)
 
@@ -634,6 +663,109 @@ class HubState:
 
     async def slot_update(self, slot: dict[str, Any]) -> None:
         await self.broadcast({"type": "slot_update", "slot": self.public_slot(slot)})
+
+    def _release_gui_lock(self, job_id: str) -> None:
+        self.active_gui_locks.pop(str(job_id), None)
+
+    def _acquire_gui_lock(self, account_id: str | None, account_group_id: str | None,
+                          platform: str, app_profile: str, job_id: str,
+                          timeout_seconds: int) -> tuple[bool, str]:
+        """Acquire the in-memory lease shared by CLI and GUI dispatch paths."""
+        now = time.time()
+        self._sweep_expired_gui_state(now=now)
+        aid = str(account_id or "").strip()
+        group = str(account_group_id or "").strip()
+        if aid and not group:
+            account = self.db.get_cli_account(aid)
+            if account:
+                group = str(account.get("account_group_id") or "").strip()
+
+        def conflicts(other: dict[str, Any]) -> bool:
+            other_aid = str(other.get("account_id") or "")
+            other_group = str(other.get("account_group_id") or "")
+            return bool((aid and other_aid == aid) or (group and other_group == group))
+
+        for lock in self.active_cli_locks.values():
+            if conflicts(lock):
+                return False, "账号或账号组正在执行 CLI 任务，请等待完成后重试。"
+        for lock in self.active_gui_locks.values():
+            if float(lock.get("expires_at", 0) or 0) > now and conflicts(lock):
+                return False, "GUI 任务正在使用该账号组，请等待完成后重试。"
+
+        # A CLI account with shares_gui_account=true is part of the same GUI
+        # lock domain even when the caller only supplied the group id.
+        if group:
+            for account in self.db.list_cli_accounts():
+                if not account.get("shares_gui_account") or str(account.get("account_group_id") or "") != group:
+                    continue
+                cli_id = str(account.get("id") or "")
+                if cli_id in self.active_cli_locks:
+                    return False, "账号组正在执行 CLI 任务，请等待完成后重试。"
+
+        self.active_gui_locks[str(job_id)] = {
+            "job_id": str(job_id), "account_id": aid, "account_group_id": group,
+            "platform": str(platform or ""), "app_profile": str(app_profile or ""),
+            "expires_at": now + max(10, int(timeout_seconds or 300)), "started_at": now,
+        }
+        return True, ""
+
+    def _sweep_expired_gui_state(self, now: float | None = None) -> None:
+        now = time.time() if now is None else float(now)
+        for job_id, lock in list(self.active_gui_locks.items()):
+            if float(lock.get("expires_at", 0) or 0) <= now:
+                self._release_gui_lock(job_id)
+        for bridge in self.db.list_gui_bridges():
+            bid = str(bridge.get("bridge_id") or "")
+            if bridge.get("status") not in {"online", "busy", "connected"}:
+                continue
+            last_seen = self.gui_bridge_last_seen.get(bid, bridge.get("last_seen"))
+            try:
+                expired = is_heartbeat_expired(float(last_seen), now=now)
+            except (TypeError, ValueError):
+                expired = True
+            if not expired:
+                continue
+            self.db.set_gui_bridge_status(bid, "offline", active_job_id="", last_error="heartbeat timeout", last_seen=last_seen)
+            self.gui_bridge_last_seen.pop(bid, None)
+            self.gui_bridge_sockets.pop(bid, None)
+            for job in self.db.list_gui_jobs_by_bridge(bid):
+                if job.get("status") in {"queued", "pending_approval", "accepted", "running"}:
+                    self.db.update_gui_job(job["job_id"], status="failed", error_code="bridge_shutdown",
+                                           error_message="Bridge heartbeat expired", retryable=True,
+                                           finished_at=now)
+                    self._release_gui_lock(job["job_id"])
+
+    async def dispatch_gui_job(self, job: dict[str, Any]) -> bool:
+        bridge_id = str(job.get("bridge_id") or "")
+        ws = self.gui_bridge_sockets.get(bridge_id)
+        bridge = self.db.get_gui_bridge(bridge_id)
+        if not ws or not bridge or bridge.get("status") not in {"online", "busy", "connected"}:
+            return False
+        payload = {
+            "job_id": job.get("job_id"), "bridge_id": bridge_id,
+            "target": {"app_profile": job.get("app_profile")},
+            "prompt": job.get("_prompt", ""),
+            "permission_mode": job.get("permission_mode", "review"),
+            "requires_user_approval": bool(job.get("requires_user_approval")),
+            "timeout_seconds": job.get("timeout_seconds", 300),
+            "idempotency_key": job.get("idempotency_key"),
+            "external_session_id": job.get("external_session_id") or None,
+            "account_id": job.get("account_id") or None,
+            "account_group_id": job.get("account_group_id") or None,
+        }
+        # The private prompt is only sent over the authenticated loopback
+        # socket. It is never copied into DB audit detail or public job data.
+        try:
+            await ws.send_json({
+                "type": "gui_job", "protocol_version": "1.0", "message_id": uuid.uuid4().hex,
+                "sent_at": time.time(), "payload": payload,
+            })
+            self.db.set_gui_bridge_status(bridge_id, "busy", active_job_id=str(job.get("job_id") or ""), last_seen=time.time())
+            return True
+        except Exception:
+            self.gui_bridge_sockets.pop(bridge_id, None)
+            self.db.set_gui_bridge_status(bridge_id, "offline", active_job_id="", last_error="send failed")
+            return False
 
     async def dispatch_agent_task(self, slot_public: dict[str, Any], task_id: str, kind: str, payload: dict[str, Any]) -> bool:
         slot_id = slot_public.get("slot_id", "")
@@ -1093,6 +1225,11 @@ async def require_worker_token(request: Request) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     state.db.init()
+    async def sweep_gui_state() -> None:
+        while True:
+            await asyncio.sleep(15)
+            state._sweep_expired_gui_state()
+    gui_sweeper = asyncio.create_task(sweep_gui_state())
     if not state.db.get_default_planner_slot() and not state.db.get_node_binding("mac-antigravity"):
         state.db.upsert_node_binding("mac-antigravity", role="planner", is_default_planner=True, spawn_local=False)
     if "pytest" not in sys.modules and os.getenv("AGENT_AUTO_SPAWN_BINDINGS", "1") == "1":
@@ -1100,6 +1237,11 @@ async def lifespan(_: FastAPI):
             if binding.get("spawn_local") and binding["slot_id"] not in BUILTIN_LOCAL_SLOTS and binding["slot_id"] not in state.local_workers:
                 _spawn_local_worker(binding["slot_id"], binding["role"], binding["backend"], binding["workspace"])
     yield
+    gui_sweeper.cancel()
+    try:
+        await gui_sweeper
+    except asyncio.CancelledError:
+        pass
     for sid in list(state.local_workers):
         _stop_local_worker(sid)
     for slot in list(state.slots.values()):
@@ -1727,8 +1869,32 @@ async def post_master_chat_message(chat_id: str, payload: dict[str, Any], reques
     response: dict[str, Any] = {"message": message, "chat": state.db.get_master_chat(chat_id, include_messages=False)}
     if role == "user" and chat["brain"] == "antigravity":
         await state.broadcast({"type": "master_chat_pending", "chat_id": chat_id, "brain": "antigravity", "message": message})
-        response["status"] = "waiting_bridge"
-        response["reply"] = "Antigravity 将由待桥接的外部 MCP 接管。"
+        if _online_gui_bridges("antigravity"):
+            try:
+                dispatched, duplicate = await _create_gui_job({
+                    "target": {"app_profile": "antigravity"},
+                    "prompt": content,
+                    "permission_mode": "review",
+                    "requires_user_approval": True,
+                    "timeout_seconds": int(payload.get("timeout_seconds") or 300),
+                    "idempotency_key": payload.get("idempotency_key") or f"chat:{chat_id}:{message.get('id')}",
+                    "external_session_id": str(payload.get("external_session_id") or chat.get("external_session_id") or ""),
+                    "account_id": payload.get("account_id"),
+                    "account_group_id": payload.get("account_group_id"),
+                    "chat_id": chat_id,
+                }, chat_id=chat_id)
+                response["status"] = "gui_bridge_dispatched"
+                response["job_id"] = (dispatched.get("job") or {}).get("job_id")
+                response["duplicate"] = duplicate
+            except HTTPException as exc:
+                if exc.status_code in {400, 409, 503}:
+                    response["status"] = "waiting_bridge"
+                    response["reply"] = str(exc.detail)
+                else:
+                    raise
+        else:
+            response["status"] = "waiting_bridge"
+            response["reply"] = "当前没有在线且支持 antigravity 的 GUI Bridge，请先启动 Bridge。"
     elif role == "user" and payload.get("auto_reply", True) and chat["brain"] in {"codex", "gemini", "agy"}:
         chat_cwd = _resolve_chat_cwd(payload.get("subdir") or chat.get("workspace_path") or None)
         asyncio.create_task(_invoke_auto_reply_master_chat(chat_id, chat["brain"], content, chat_cwd, permission_mode))
@@ -2291,6 +2457,11 @@ def _cli_account_fields(payload: dict[str, Any], *, partial: bool = False) -> di
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise HTTPException(400, "relay_url must be a valid string")
         fields["relay_url"] = value
+    if "account_group_id" in payload or not partial:
+        value = payload.get("account_group_id", "")
+        if not isinstance(value, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise HTTPException(400, "account_group_id must be a valid string")
+        fields["account_group_id"] = value.strip()
     return fields
 
 
@@ -2353,10 +2524,19 @@ def _is_gui_app_running(app_name: str) -> bool:
 def _check_cli_account_lock(platform: str, account: dict[str, Any] | None) -> tuple[bool, str]:
     if not account:
         return True, ""
+    state._sweep_expired_gui_state()
     aid = str(account.get("id") or "")
     label = str(account.get("label") or aid)
     if aid and aid in state.active_cli_locks:
         return False, f"账号「{label}」正在执行 CLI 任务，为避免同账号并发风控，请等待完成或切换其他账号。"
+    group = str(account.get("account_group_id") or "").strip()
+    for lock in state.active_gui_locks.values():
+        if float(lock.get("expires_at", 0) or 0) > time.time() and aid and str(lock.get("account_id") or "") == aid:
+            return False, f"GUI 任务正在使用账号「{label}」，请等待完成或切换其他账号。"
+    if group:
+        for lock in state.active_gui_locks.values():
+            if float(lock.get("expires_at", 0) or 0) > time.time() and str(lock.get("account_group_id") or "") == group:
+                return False, f"GUI 任务正在使用该账号组（{group}），请等待完成或切换其他账号。"
     if account.get("shares_gui_account"):
         gui_app = str(account.get("gui_app_name") or DEFAULT_GUI_APPS.get(platform, "")).strip()
         if gui_app and _is_gui_app_running(gui_app):
@@ -2376,6 +2556,7 @@ def _acquire_cli_lock(account: dict[str, Any] | None, platform: str, chat_id: st
         "label": str(account.get("label") or aid),
         "gui_app_name": str(account.get("gui_app_name") or DEFAULT_GUI_APPS.get(platform, "")),
         "shares_gui_account": bool(account.get("shares_gui_account")),
+        "account_group_id": str(account.get("account_group_id") or ""),
         "chat_id": chat_id,
         "started_at": time.time(),
     }
@@ -2487,7 +2668,7 @@ async def create_cli_account(payload: dict[str, Any], request: Request) -> dict[
 @app.put("/api/cli-accounts/{account_id}", dependencies=[Depends(require_token)])
 async def update_cli_account(account_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     account_fields = _cli_account_fields(payload, partial=True)
-    allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active"}
+    allowed = {"label", "profile_dir", "shares_gui_account", "gui_app_name", "is_active", "account_group_id"}
     account_fields.update({key: value for key, value in payload.items() if key in allowed})
     updated = state.db.update_cli_account(account_id, **account_fields)
     if not updated:
@@ -3324,6 +3505,330 @@ async def resolve_approval(subtask_id: str, payload: dict[str, Any]) -> dict[str
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"approval": approval, "approvals": state.list_approvals()}
+
+
+_GUI_ACTIVE_JOB_STATUSES = {"queued", "pending_approval", "accepted", "running", "cancel_requested"}
+_GUI_TERMINAL_JOB_STATUSES = {"succeeded", "failed", "cancelled", "unsupported", "manual_copy_required"}
+_GUI_BUNDLE_IDS = {
+    "chatgpt": "com.openai.chat",
+    "codex": "com.openai.codex",
+    "antigravity": "com.google.antigravity",
+}
+
+
+def _public_gui_job(job: dict[str, Any] | None, *, include_reply: bool = True) -> dict[str, Any] | None:
+    if not job:
+        return None
+    result = {key: value for key, value in job.items() if key != "_prompt"}
+    if not include_reply:
+        result.pop("reply_text", None)
+    return result
+
+
+def _online_gui_bridges(app_profile: str | None = None) -> list[dict[str, Any]]:
+    state._sweep_expired_gui_state()
+    rows = []
+    for bridge in state.db.list_gui_bridges():
+        if bridge.get("status") not in {"online", "busy", "connected"}:
+            continue
+        if app_profile and app_profile not in (bridge.get("app_profiles") or []):
+            continue
+        if not state.gui_bridge_sockets.get(str(bridge.get("bridge_id") or "")):
+            continue
+        rows.append(bridge)
+    return rows
+
+
+async def _create_gui_job(payload: dict[str, Any], *, chat_id: str = "") -> tuple[dict[str, Any], bool]:
+    state._sweep_expired_gui_state()
+    incoming = dict(payload or {})
+    if str(incoming.get("permission_mode") or "review").strip().lower() == "turbo":
+        raise HTTPException(400, {"error_code": "unsupported", "message": "turbo permission mode is forbidden"})
+    target = incoming.get("target") if isinstance(incoming.get("target"), dict) else {}
+    app_profile = target.get("app_profile") or incoming.get("app_profile")
+    if app_profile is not None:
+        target = {"app_profile": app_profile}
+        incoming["target"] = target
+    idempotency = incoming.get("idempotency_key")
+    if idempotency:
+        existing = state.db.get_gui_job_by_idempotency_key(str(idempotency))
+        if existing:
+            return {"job": _public_gui_job(existing), "duplicate": True}, True
+    requested_bridge_id = str(incoming.get("bridge_id") or "").strip()
+    if requested_bridge_id:
+        bridge = state.db.get_gui_bridge(requested_bridge_id)
+        if not bridge or bridge.get("status") not in {"online", "busy", "connected"} or not state.gui_bridge_sockets.get(requested_bridge_id):
+            raise HTTPException(409, {"error_code": "bridge_offline", "message": "GUI Bridge is offline"})
+    else:
+        candidates = _online_gui_bridges(str(app_profile or ""))
+        if not candidates:
+            # Distinguish a live Bridge that lacks the requested profile from
+            # the completely disconnected case for callers and tests.
+            if app_profile and _online_gui_bridges(None):
+                raise HTTPException(400, {"error_code": "unsupported", "message": "No online GUI Bridge supports app_profile"})
+            raise HTTPException(503, {"error_code": "no_online_bridge", "message": "No online GUI Bridge is available"})
+        bridge = candidates[0]
+        requested_bridge_id = str(bridge["bridge_id"])
+    incoming["bridge_id"] = requested_bridge_id
+    if not isinstance(incoming.get("target"), dict):
+        incoming["target"] = {"app_profile": app_profile}
+    try:
+        normalized = validate_job_request(incoming, bridge)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    prompt = normalized["prompt"]
+    account_id = str(normalized.get("account_id") or incoming.get("account_id") or "").strip()
+    account_group_id = str(normalized.get("account_group_id") or incoming.get("account_group_id") or "").strip()
+    account = state.db.get_cli_account(account_id) if account_id else None
+    if account and not account_group_id:
+        account_group_id = str(account.get("account_group_id") or "").strip()
+    job_id = uuid.uuid4().hex
+    allowed, reason = state._acquire_gui_lock(account_id, account_group_id, str(bridge.get("platform") or "macos"),
+                                               normalized["target"]["app_profile"], job_id, int(normalized["timeout_seconds"]))
+    if not allowed:
+        state.db.audit("gui_job_account_busy", task_id=job_id,
+                       detail=build_audit_detail(job_id=job_id, account_id=account_id,
+                                                 account_group_id=account_group_id, error_code="account_busy", reason=reason))
+        raise HTTPException(409, {"error_code": "account_busy", "message": reason})
+    status = "pending_approval" if normalized["requires_user_approval"] else "queued"
+    preview = redact_sensitive(prompt)[:240]
+    try:
+        job = state.db.create_gui_job(
+            job_id=job_id, bridge_id=requested_bridge_id,
+            external_session_id=str(normalized.get("external_session_id") or ""), chat_id=str(chat_id or incoming.get("chat_id") or ""),
+            app_profile=normalized["target"]["app_profile"], bundle_id=str(incoming.get("bundle_id") or _GUI_BUNDLE_IDS.get(normalized["target"]["app_profile"], "")),
+            window_title=str(incoming.get("window_title") or ""), account_id=account_id, account_group_id=account_group_id,
+            prompt_hash=hash_text(prompt), prompt_preview=preview, prompt_len=len(prompt), permission_mode=normalized["permission_mode"],
+            requires_user_approval=normalized["requires_user_approval"], timeout_seconds=int(normalized["timeout_seconds"]),
+            idempotency_key=normalized["idempotency_key"], status=status, target_app=normalized["target"]["app_profile"],
+        )
+    except Exception:
+        state._release_gui_lock(job_id)
+        raise
+    job["_prompt"] = prompt
+    state.db.audit("gui_job_created", task_id=job_id,
+                   detail=build_audit_detail(job_id=job_id, bridge_id=requested_bridge_id,
+                                             app_profile=job["app_profile"], permission_mode=job["permission_mode"],
+                                             requires_user_approval=job["requires_user_approval"], timeout_seconds=job["timeout_seconds"],
+                                             idempotency_key=job["idempotency_key"], external_session_id=job.get("external_session_id"),
+                                             account_id=account_id, account_group_id=account_group_id,
+                                             prompt_hash=job["prompt_hash"], prompt_chars=job["prompt_len"]))
+    if status == "pending_approval":
+        state.db.audit("gui_job_approval_requested", task_id=job_id,
+                       detail=build_audit_detail(job_id=job_id, bridge_id=requested_bridge_id,
+                                                 app_profile=job["app_profile"], permission_mode="review",
+                                                 prompt_hash=job["prompt_hash"], prompt_chars=job["prompt_len"]))
+    if not await state.dispatch_gui_job(job):
+        state.db.update_gui_job(job_id, status="failed", error_code="bridge_shutdown",
+                                error_message="GUI Bridge disconnected before dispatch", retryable=True, finished_at=time.time())
+        state._release_gui_lock(job_id)
+        raise HTTPException(503, {"error_code": "bridge_shutdown", "message": "GUI Bridge disconnected before dispatch"})
+    current = state.db.get_gui_job(job_id) or job
+    current.pop("_prompt", None)
+    return {"job": _public_gui_job(current), "duplicate": False}, False
+
+
+async def _cancel_gui_job(job_id: str, reason: str = "user_cancelled") -> dict[str, Any]:
+    job = state.db.get_gui_job(job_id)
+    if not job:
+        raise HTTPException(404, "GUI job not found")
+    if job.get("status") in _GUI_TERMINAL_JOB_STATUSES:
+        return job
+    bridge_id = str(job.get("bridge_id") or "")
+    ws = state.gui_bridge_sockets.get(bridge_id)
+    bridge = state.db.get_gui_bridge(bridge_id)
+    if not ws or not bridge or bridge.get("status") not in {"online", "busy", "connected"}:
+        job = state.db.update_gui_job(job_id, status="cancelled", error_code="user_cancelled",
+                                      error_message=str(reason or "user_cancelled")[:4096], retryable=False,
+                                      finished_at=time.time()) or job
+        state._release_gui_lock(job_id)
+        return job
+    state.db.update_gui_job(job_id, status="cancel_requested", error_code="user_cancelled", error_message=str(reason or "user_cancelled")[:4096])
+    try:
+        await ws.send_json({"type": "cancel_job", "protocol_version": "1.0", "message_id": uuid.uuid4().hex,
+                            "sent_at": time.time(), "payload": {"job_id": job_id, "reason": reason or "user_cancelled"}})
+    except Exception:
+        state.db.update_gui_job(job_id, status="cancelled", error_code="user_cancelled", finished_at=time.time())
+        state._release_gui_lock(job_id)
+    return state.db.get_gui_job(job_id) or job
+
+
+@app.get("/api/gui-bridges", dependencies=[Depends(require_token)])
+async def list_gui_bridges() -> dict[str, Any]:
+    state._sweep_expired_gui_state()
+    bridges = []
+    for bridge in state.db.list_gui_bridges():
+        item = dict(bridge)
+        last_seen = item.get("last_seen")
+        item["heartbeat_age_seconds"] = max(0.0, time.time() - float(last_seen)) if last_seen else None
+        item["current_job_count"] = sum(1 for job in state.db.list_gui_jobs_by_bridge(item["bridge_id"]) if job.get("status") in _GUI_ACTIVE_JOB_STATUSES)
+        bridges.append(item)
+    return {"bridges": bridges}
+
+
+@app.get("/api/gui-bridges/jobs/{job_id}", dependencies=[Depends(require_token)])
+@app.get("/api/gui-jobs/{job_id}", dependencies=[Depends(require_token)])
+async def get_gui_job(job_id: str) -> dict[str, Any]:
+    job = state.db.get_gui_job(job_id)
+    if not job:
+        raise HTTPException(404, "GUI job not found")
+    return {"job": _public_gui_job(job)}
+
+
+@app.post("/api/gui-bridges/jobs", dependencies=[Depends(require_token)])
+@app.post("/api/gui-jobs", dependencies=[Depends(require_token)])
+async def submit_gui_job(payload: dict[str, Any]) -> dict[str, Any]:
+    result, duplicate = await _create_gui_job(payload)
+    result["duplicate"] = duplicate
+    return result
+
+
+@app.post("/api/gui-bridges/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+@app.post("/api/gui-jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+async def cancel_gui_job(job_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"job": _public_gui_job(await _cancel_gui_job(job_id, str((payload or {}).get("reason") or "user_cancelled")))}
+
+
+@app.get("/api/gui-bridges/{bridge_id}/jobs/{job_id}", dependencies=[Depends(require_token)])
+async def get_gui_bridge_job(bridge_id: str, job_id: str) -> dict[str, Any]:
+    job = state.db.get_gui_job(job_id)
+    if not job or str(job.get("bridge_id") or "") != str(bridge_id):
+        raise HTTPException(404, "GUI job not found")
+    return {"job": _public_gui_job(job)}
+
+
+@app.get("/api/gui-bridges/{bridge_id}", dependencies=[Depends(require_token)])
+async def get_gui_bridge(bridge_id: str) -> dict[str, Any]:
+    bridge = state.db.get_gui_bridge(bridge_id)
+    if not bridge:
+        raise HTTPException(404, "GUI Bridge not found")
+    return {"bridge": bridge, "jobs": [_public_gui_job(job, include_reply=False) for job in state.db.list_gui_jobs_by_bridge(bridge_id)]}
+
+
+@app.websocket("/ws/gui-bridge")
+async def gui_bridge_socket(ws: WebSocket):
+    if not is_loopback_host(ws.client.host if ws.client else None):
+        await ws.close(code=4403, reason="loopback only")
+        return
+    token = token_from_request(ws)
+    if not HUB_TOKEN or token != HUB_TOKEN:
+        await ws.close(code=4401, reason="invalid HUB_TOKEN")
+        return
+    await ws.accept()
+    bridge_id = ""
+    registered = False
+    try:
+        first = await ws.receive_json()
+        if not isinstance(first, dict) or first.get("type") != "register":
+            await ws.close(code=4400, reason="first message must be register")
+            return
+        payload = first.get("payload") if isinstance(first.get("payload"), dict) else first
+        try:
+            normalized = validate_register_payload(payload)
+        except ValueError as exc:
+            await ws.close(code=4400, reason=str(exc)[:120])
+            return
+        bridge_id = normalized["bridge_id"]
+        old = state.gui_bridge_sockets.get(bridge_id)
+        if old and old is not ws:
+            try:
+                await old.close(code=4000, reason="replaced")
+            except Exception:
+                pass
+        now = time.time()
+        state.gui_bridge_sockets[bridge_id] = ws
+        state.gui_bridge_last_seen[bridge_id] = now
+        state.db.upsert_gui_bridge(bridge_id, host_name=normalized["host_name"], platform=normalized["platform"],
+                                   capabilities=normalized["capabilities"], app_profiles=normalized["app_profiles"],
+                                   approval_modes=normalized["approval_modes"], status="online", last_seen=now)
+        state.db.audit("gui_bridge_registered", task_id=bridge_id,
+                       detail=build_audit_detail(bridge_id=bridge_id, host_name=normalized["host_name"],
+                                                 platform=normalized["platform"], capabilities=normalized["capabilities"],
+                                                 app_profiles=normalized["app_profiles"], approval_mode=normalized["approval_modes"][0]))
+        registered = True
+        await ws.send_json({"type": "registered", "protocol_version": "1.0", "message_id": uuid.uuid4().hex,
+                            "sent_at": time.time(), "payload": {"bridge_id": bridge_id, "heartbeat_interval_seconds": 15.0,
+                                                                  "heartbeat_timeout_seconds": 45.0, "approval_mode": normalized["approval_modes"][0]}})
+        while True:
+            message = await ws.receive_json()
+            if not isinstance(message, dict):
+                continue
+            event_type = str(message.get("type") or "")
+            data = message.get("payload") if isinstance(message.get("payload"), dict) else message
+            state.gui_bridge_last_seen[bridge_id] = time.time()
+            if event_type == "heartbeat":
+                current = state.db.get_gui_bridge(bridge_id) or {}
+                state.db.set_gui_bridge_status(bridge_id, "busy" if current.get("active_job_id") else "online", last_seen=time.time())
+                await ws.send_json({"type": "heartbeat_ack", "protocol_version": "1.0", "message_id": uuid.uuid4().hex,
+                                    "sent_at": time.time(), "payload": {"bridge_id": bridge_id, "server_time": time.time(),
+                                                                          "active_job_id": current.get("active_job_id") or None}})
+                continue
+            job_id = str(data.get("job_id") or "")
+            job = state.db.get_gui_job(job_id) if job_id else None
+            if not job or str(job.get("bridge_id") or "") != bridge_id:
+                continue
+            if event_type == "job_result" and job.get("status") in _GUI_TERMINAL_JOB_STATUSES:
+                continue
+            if event_type == "job_accepted":
+                state.db.update_gui_job(job_id, status="accepted")
+                state.db.audit("gui_job_accepted", task_id=job_id, detail=build_audit_detail(job_id=job_id, bridge_id=bridge_id))
+            elif event_type == "job_approval_requested":
+                state.db.update_gui_job(job_id, status="pending_approval")
+                state.db.audit("gui_job_approval_requested", task_id=job_id, detail=build_audit_detail(job_id=job_id, bridge_id=bridge_id))
+            elif event_type == "job_approved":
+                state.db.update_gui_job(job_id, status="accepted")
+                state.db.audit("gui_job_approved", task_id=job_id, detail=build_audit_detail(job_id=job_id, bridge_id=bridge_id))
+            elif event_type == "job_rejected":
+                state.db.update_gui_job(job_id, status="cancelled", error_code="user_rejected",
+                                        error_message=str(data.get("reason") or "User rejected GUI job")[:4096], finished_at=time.time())
+                state._release_gui_lock(job_id)
+                state.db.audit("gui_job_rejected", task_id=job_id, detail=build_audit_detail(job_id=job_id, bridge_id=bridge_id, error_code="user_rejected"))
+            elif event_type == "job_started":
+                state.db.update_gui_job(job_id, status="running", started_at=time.time())
+                state.db.set_gui_bridge_status(bridge_id, "busy", active_job_id=job_id, last_seen=time.time())
+                state.db.audit("gui_job_started", task_id=job_id, detail=build_audit_detail(job_id=job_id, bridge_id=bridge_id, app_profile=job.get("app_profile"), prompt_hash=job.get("prompt_hash"), prompt_chars=job.get("prompt_len")))
+            elif event_type == "job_result":
+                result = normalize_job_result(data)
+                reply = result.get("reply") or ""
+                status = result["status"]
+                error_code = result.get("error_code") or ""
+                state.db.update_gui_job(job_id, status=status, reply_text=reply, reply_hash=hash_text(reply) if reply else "",
+                                        reply_len=len(reply), error_code=error_code, error_message=result.get("error_message", ""),
+                                        retryable=bool(status == "failed" and error_code not in {"user_cancelled", "user_rejected"}),
+                                        finished_at=time.time())
+                state._release_gui_lock(job_id)
+                state.db.set_gui_bridge_status(bridge_id, "online", active_job_id="", last_seen=time.time())
+                event = "gui_job_succeeded" if status == "succeeded" else ("gui_job_cancelled" if status == "cancelled" else "gui_job_failed")
+                state.db.audit(event, task_id=job_id, detail=build_audit_detail(job_id=job_id, bridge_id=bridge_id,
+                                                                                  status=status, error_code=error_code,
+                                                                                  error_message=result.get("error_message", ""), reply_chars=len(reply)))
+                if status == "succeeded" and reply:
+                    chat_id = str(job.get("chat_id") or "")
+                    if not chat_id and job.get("external_session_id"):
+                        chat = state.db.get_master_chat_by_external_session_id(job["external_session_id"])
+                        chat_id = str((chat or {}).get("chat_id") or "")
+                    if chat_id and state.db.get_master_chat(chat_id, include_messages=False):
+                        await _push_chat_message(chat_id, "assistant", reply, f"gui:{job.get('app_profile') or 'unknown'}")
+                await ws.send_json({"type": "job_result_ack", "protocol_version": "1.0", "message_id": uuid.uuid4().hex,
+                                   "sent_at": time.time(), "payload": {"job_id": job_id, "status": status,
+                                                                         "error_code": error_code or None}})
+            else:
+                continue
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    finally:
+        if registered and bridge_id:
+            if state.gui_bridge_sockets.get(bridge_id) is ws:
+                state.gui_bridge_sockets.pop(bridge_id, None)
+            state.gui_bridge_last_seen.pop(bridge_id, None)
+            state.db.set_gui_bridge_status(bridge_id, "offline", active_job_id="", last_error="Bridge disconnected", last_seen=time.time())
+            for job in state.db.list_gui_jobs_by_bridge(bridge_id):
+                if job.get("status") in _GUI_ACTIVE_JOB_STATUSES:
+                    state.db.update_gui_job(job["job_id"], status="failed", error_code="bridge_shutdown",
+                                            error_message="Bridge disconnected before GUI job finished", retryable=True,
+                                            finished_at=time.time())
+                    state._release_gui_lock(job["job_id"])
+            state.db.audit("gui_bridge_disconnected", task_id=bridge_id, detail=build_audit_detail(bridge_id=bridge_id))
 
 
 @app.websocket("/ws/worker")
