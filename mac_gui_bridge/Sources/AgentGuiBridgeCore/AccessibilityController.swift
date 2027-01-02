@@ -23,6 +23,7 @@ public final class AccessibilityController {
     private let stablePollsRequired: Int
     private var cancelRequested = false
     private var activeWindow: AccessibilityElementSnapshot?
+    public var onTargetDiscovered: ((DiscoveredTarget) -> Void)?
 
     public init(provider: AccessibilityProviding, pollIntervalNanoseconds: UInt64 = 100_000_000, stablePollsRequired: Int = 3) {
         self.provider = provider
@@ -32,7 +33,14 @@ public final class AccessibilityController {
     }
 
     public func findUniqueInput(in window: AccessibilityElementSnapshot) throws -> AccessibilityElementSnapshot {
-        let candidates = provider.findEditableInputs(in: window).filter { $0.isEnabled && $0.isVisible }
+        try findUniqueInput(in: window, roleHints: [])
+    }
+
+    public func findUniqueInput(in window: AccessibilityElementSnapshot, roleHints: [String]) throws -> AccessibilityElementSnapshot {
+        let allowedRoles = Set(roleHints.map { $0.lowercased() })
+        let candidates = provider.findEditableInputs(in: window).filter { element in
+            element.isEnabled && element.isVisible && (allowedRoles.isEmpty || allowedRoles.contains(element.role.lowercased()))
+        }
         guard candidates.count == 1 else {
             if candidates.isEmpty {
                 throw BridgeError(code: .targetWindowNotFound, message: "No editable input control was found")
@@ -43,7 +51,14 @@ public final class AccessibilityController {
     }
 
     public func findUniqueSendButton(in window: AccessibilityElementSnapshot) throws -> AccessibilityElementSnapshot {
-        let candidates = provider.findSendButtons(in: window).filter { $0.isEnabled && $0.isVisible }
+        try findUniqueSendButton(in: window, roleHints: [])
+    }
+
+    public func findUniqueSendButton(in window: AccessibilityElementSnapshot, roleHints: [String]) throws -> AccessibilityElementSnapshot {
+        let allowedRoles = Set(roleHints.map { $0.lowercased() })
+        let candidates = provider.findSendButtons(in: window).filter { element in
+            element.isEnabled && element.isVisible && (allowedRoles.isEmpty || allowedRoles.contains(element.role.lowercased()))
+        }
         guard candidates.count == 1 else {
             if candidates.isEmpty {
                 throw BridgeError(code: .targetWindowNotFound, message: "No send control was found")
@@ -82,9 +97,10 @@ public final class AccessibilityController {
             }
             let target = try discovery.discover(profile: profile)
             activeWindow = target.window
-            let input = try findUniqueInput(in: target.window)
+            onTargetDiscovered?(target)
+            let input = try findUniqueInput(in: target.window, roleHints: profile.inputRoleHints)
             _ = try fillAndVerifyPrompt(job.prompt, in: input)
-            let send = try findUniqueSendButton(in: target.window)
+            let send = try findUniqueSendButton(in: target.window, roleHints: profile.sendRoleHints)
             guard provider.pressButton(send) else {
                 throw BridgeError(code: .unsupported, message: "Accessibility could not press the send control")
             }
@@ -119,12 +135,14 @@ public final class AccessibilityController {
                 if let stop = provider.findStopButtons(in: window).first { _ = provider.pressButton(stop) }
                 return ControllerOutcome(status: .cancelled, errorCode: .userCancelled, errorMessage: "Cancelled by user")
             }
-            if let snapshot = provider.readReplySnapshot(in: window), let value = snapshot.value {
-                latest = value
-                if value != baseline { sawNewText = true }
-                if value == lastObserved { stablePolls += 1 } else { stablePolls = 0 }
-                lastObserved = value
+            guard let snapshot = provider.readReplySnapshot(in: window), let value = snapshot.value else {
+                return ControllerOutcome(status: .manualCopyRequired, errorCode: .manualCopyRequired,
+                                         errorMessage: "Reply cannot be read reliably through Accessibility")
             }
+            latest = value
+            if value != baseline { sawNewText = true }
+            if value == lastObserved { stablePolls += 1 } else { stablePolls = 0 }
+            lastObserved = value
             let hasStopButton = !provider.findStopButtons(in: window).isEmpty
             sawStopButton = sawStopButton || hasStopButton
             if stablePolls >= stablePollsRequired && !hasStopButton {

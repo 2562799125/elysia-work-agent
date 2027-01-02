@@ -11,6 +11,8 @@ public final class BridgeCoordinator: ObservableObject {
     @Published public private(set) var manualCopyJob: GuiJob?
     @Published public private(set) var lastErrorCode: BridgeErrorCode?
     @Published public private(set) var statusText: String = "未连接"
+    @Published public private(set) var targetApplicationName: String = "—"
+    @Published public private(set) var targetWindowTitle: String = "—"
 
     public let config: BridgeConfig
     public let provider: AccessibilityProviding
@@ -27,6 +29,12 @@ public final class BridgeCoordinator: ObservableObject {
         self.connection = MasterConnection(config: config)
         self.auditLogger = auditLogger
         self.accessibilityTrusted = self.provider.isTrusted
+        self.controller.onTargetDiscovered = { [weak self] target in
+            Task { @MainActor in
+                self?.targetApplicationName = target.application.localizedName.isEmpty ? target.actualBundleIdentifier : target.application.localizedName
+                self?.targetWindowTitle = target.window.title.isEmpty ? "未命名窗口" : target.window.title
+            }
+        }
         configureCallbacks()
     }
 

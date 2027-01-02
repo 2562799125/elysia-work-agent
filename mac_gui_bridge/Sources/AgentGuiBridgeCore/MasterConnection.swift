@@ -28,7 +28,7 @@ public final class MasterConnection: NSObject, @unchecked Sendable {
         }
         updateState(.connecting)
         var request = URLRequest(url: config.masterURL)
-        if !config.hubToken.isEmpty { request.setValue("Bearer \(config.hubToken)", forHTTPHeaderField: "Authorization") }
+        request.setValue("Bearer \(config.hubToken)", forHTTPHeaderField: "Authorization")
         let socket = session.webSocketTask(with: request)
         task = socket
         socket.resume()

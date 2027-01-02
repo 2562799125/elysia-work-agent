@@ -83,8 +83,8 @@ private struct BridgeView: View {
                             Button("取消任务") { coordinator.cancelActive() }
                         }
                     } else if let job = coordinator.activeJob {
-                        Text("目标应用：\(job.target.appProfile)")
-                        Text("窗口：由 Accessibility 运行时发现并校验")
+                        Text("目标应用：\(coordinator.targetApplicationName == "—" ? job.target.appProfile : coordinator.targetApplicationName)")
+                        Text("窗口：\(coordinator.targetWindowTitle)")
                         Button("取消任务") { coordinator.cancelActive() }
                     }
                     if coordinator.manualCopyJob != nil {
