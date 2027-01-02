@@ -425,10 +425,15 @@ struct AgentSlot: Identifiable, Hashable {
             return label
         }
         let normalizedSlotID = slotId.lowercased()
+        let normalizedBackend = backend.lowercased()
+        let normalizedLabel = label.lowercased()
         if normalizedSlotID == "mac-antigravity" {
             return "mac-antigravity-gui"
         }
-        if label.lowercased().hasSuffix("-cli") {
+        if normalizedBackend == "mcp:codex-mac" || normalizedLabel == "mac-codex-cli" {
+            return label
+        }
+        if normalizedLabel.hasSuffix("-cli") {
             return String(label.dropLast(4)) + "-gui"
         }
         return label
@@ -438,6 +443,9 @@ struct AgentSlot: Identifiable, Hashable {
         let normalizedBackend = backend.lowercased()
         if tab == .duo && normalizedBackend == "cli:agy" {
             return "GUI·桌面端"
+        }
+        if normalizedBackend == "mcp:codex-mac" {
+            return "CLI·MCP"
         }
         if normalizedBackend.hasPrefix("mcp:") {
             return "GUI·MCP"

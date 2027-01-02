@@ -595,7 +595,7 @@ struct AgentRowView: View {
                         let badgeColor = isMCPBridge || isDesktopGUI ? StarryTheme.accent : StarryTheme.textSecondary
                         let badgeBackground = isMCPBridge || isDesktopGUI ? StarryTheme.accentSoft : StarryTheme.card
                         statusBadge(badgeText, color: badgeColor, background: badgeBackground)
-                            .help(backend == "api" ? "仅代表 Worker API 通道在线，不代表桌面端已安装或运行" : (isMCPBridge ? "桌面端 MCP 桥接通道：\(slot.backend)（非 CLI 终端）" : "后端：\(slot.backend)"))
+                            .help(backend == "api" ? "仅代表 Worker API 通道在线，不代表桌面端已安装或运行" : (backend == "mcp:codex-mac" ? "本机 Codex CLI 的 MCP 封装通道（非直接操控桌面端 GUI 窗口）" : (isMCPBridge ? "桌面端 MCP 桥接通道：\(slot.backend)（非 CLI 终端）" : "后端：\(slot.backend)")))
                     }
                     if slot.ptyActiveCount > 0 {
                         statusBadge("PTY ×\(slot.ptyActiveCount)", color: StarryTheme.accent, background: StarryTheme.accentSoft)

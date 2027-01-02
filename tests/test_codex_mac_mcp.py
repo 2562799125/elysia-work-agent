@@ -150,6 +150,9 @@ def test_cli_subprocess(tmp_path, monkeypatch):
     stub = tmp_path / "codex"
     stub.write_text("""#!/bin/sh
 test "$1 $2 $3" = 'exec -s read-only' || exit 1
+for arg do
+    test "$arg" != '--ephemeral' || exit 3
+done
 test -z "$CODEX_MAC_TOKEN$HUB_TOKEN" || exit 2
 /bin/cat
 """)

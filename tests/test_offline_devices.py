@@ -29,7 +29,7 @@ def test_snapshot_includes_real_sleeping_devices(tmp_path, monkeypatch):
 
 
 def test_canonical_slot_display_name():
-    assert main._canonical_slot_display_name("mac-codex", "", "mcp:codex-mac") == "mac-codex-gui"
+    assert main._canonical_slot_display_name("mac-codex", "", "mcp:codex-mac") == "mac-codex-cli"
     assert main._canonical_slot_display_name("mac-codex", "", "cli:codex") == "mac-codex-cli"
     assert main._canonical_slot_display_name("mac-antigravity", "", "cli:agy") == "mac-antigravity-cli"
     assert main._canonical_slot_display_name("win-coder-2", "CDJZWANGBO48", "mcp:codex-pc") == "win-cdj-codex-gui"

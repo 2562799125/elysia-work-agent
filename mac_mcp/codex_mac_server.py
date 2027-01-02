@@ -152,7 +152,7 @@ def run_codex(workspace, question, project, stop):
     prompt += "".join(workspace.sample(project, stop))
     if stop.is_set():
         return ""
-    cmd = ["codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check",
+    cmd = ["codex", "exec", "-s", "read-only", "--skip-git-repo-check",
            "--ignore-rules", "--disable", "shell_tool", "--no-subagents",
            "--web-search", "disabled", "-c", "mcp_servers={}", "-"]
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "CODEX_HOME", "OPENAI_API_KEY")
