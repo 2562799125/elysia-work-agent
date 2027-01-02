@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v2.06"
+    static let displayName = "elysia work agent v3.00"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "2.06"
+    static let shortVersion = "3.00"
     static let build = "12"
-    static let tag = "v2.06"
-    static let versionBadge = "v2.06"
+    static let tag = "v3.00"
+    static let versionBadge = "v3.00"
     static let versionLabel = versionBadge
 }
 

@@ -3,10 +3,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-OUT_APP="${OUT_APP:-/Applications/elysia work agent v2.06.app}"
+OUT_APP="${OUT_APP:-/Applications/elysia work agent v3.00.app}"
 BUILD_DIR="$SCRIPT_DIR/build"
-STAGING_APP="$BUILD_DIR/elysia work agent v2.06.app"
-SOURCE_IMAGE="$SCRIPT_DIR/assets/app_icon_source.jpg"
+STAGING_APP="$BUILD_DIR/elysia work agent v3.00.app"
+SOURCE_IMAGE="$SCRIPT_DIR/assets/app_icon_source.png"
 ICON_PNG="$BUILD_DIR/app_icon_1024.png"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 
@@ -48,8 +48,6 @@ guard arguments.count >= 3 else {
 let sourcePath = arguments[1]
 let outputPath = arguments[2]
 let canvasSize = NSSize(width: 1024, height: 1024)
-let squircleRect = NSRect(x: 100, y: 100, width: 824, height: 824)
-let cornerRadius: CGFloat = 185
 let bitmap = NSBitmapImageRep(
     bitmapDataPlanes: nil,
     pixelsWide: 1024,
@@ -81,22 +79,12 @@ guard let source = NSImage(contentsOfFile: sourcePath), source.size.width > 0, s
 NSColor.clear.setFill()
 NSRect(origin: .zero, size: canvasSize).fill()
 
-let squircle = NSBezierPath(
-    roundedRect: squircleRect,
-    xRadius: cornerRadius,
-    yRadius: cornerRadius
-)
-NSGraphicsContext.saveGraphicsState()
-squircle.addClip()
-NSColor.black.setFill()
-squircleRect.fill()
-
-let insetRect = squircleRect.insetBy(dx: 48, dy: 48)
-let scale = min(insetRect.width / source.size.width, insetRect.height / source.size.height)
+let squircleRect = NSRect(x: 56, y: 56, width: 912, height: 912)
+let scale = min(squircleRect.width / source.size.width, squircleRect.height / source.size.height)
 let drawSize = NSSize(width: source.size.width * scale, height: source.size.height * scale)
 let drawRect = NSRect(
-    x: insetRect.midX - drawSize.width / 2,
-    y: insetRect.midY - drawSize.height / 2,
+    x: squircleRect.midX - drawSize.width / 2,
+    y: squircleRect.midY - drawSize.height / 2,
     width: drawSize.width,
     height: drawSize.height
 )
@@ -106,16 +94,6 @@ source.draw(
     operation: .sourceOver,
     fraction: 1.0
 )
-NSGraphicsContext.restoreGraphicsState()
-
-let rim = NSBezierPath(
-    roundedRect: squircleRect,
-    xRadius: cornerRadius,
-    yRadius: cornerRadius
-)
-rim.lineWidth = 2
-NSColor(red: 0.79, green: 0.64, blue: 0.33, alpha: 0.32).setStroke()
-rim.stroke()
 NSGraphicsContext.restoreGraphicsState()
 
 guard let png = bitmap.representation(using: .png, properties: [:]) else {
@@ -140,9 +118,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>elysia work agent v2.06</string>
+    <string>elysia work agent v3.00</string>
     <key>CFBundleDisplayName</key>
-    <string>elysia work agent v2.06</string>
+    <string>elysia work agent v3.00</string>
     <key>CFBundleExecutable</key>
     <string>ElysiaWorkAgent</string>
     <key>CFBundleIdentifier</key>
@@ -150,9 +128,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.06</string>
+    <string>3.00</string>
     <key>CFBundleVersion</key>
-    <string>12</string>
+    <string>13</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
@@ -174,9 +152,10 @@ fi
 rm -rf "$OUT_APP"
 mkdir -p "$(dirname -- "$OUT_APP")"
 ditto "$STAGING_APP" "$OUT_APP"
+rm -rf "$STAGING_APP" "$ICONSET_DIR" "$ICON_PNG"
 codesign --force --deep --sign - "$OUT_APP"
 codesign --verify --deep --strict "$OUT_APP"
 
 printf 'Built %s\n' "$OUT_APP"
-printf 'Version: %s / %s\n' 'v2.06' '2.06 (build 12)'
+printf 'Version: %s / %s\n' 'v3.00' '3.00 (build 13)'
 printf 'Repository root: %s\n' "$REPO_ROOT"
