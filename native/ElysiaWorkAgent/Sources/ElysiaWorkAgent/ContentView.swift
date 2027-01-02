@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var showOffline = false
     @State private var showPipelines = false
+    @State private var showAvailableDuo = true
 
     private static let appIconImage: NSImage = NSApp.applicationIconImage
 
@@ -54,6 +55,16 @@ struct ContentView: View {
         .onChange(of: store.offlineItems.count) { _, count in
             if count > 0 {
                 showOffline = true
+            }
+        }
+        .onChange(of: store.duoTargetIds) { _, targetIDs in
+            if targetIDs.isEmpty {
+                showAvailableDuo = true
+            }
+        }
+        .onChange(of: showAvailableDuo) { _, isExpanded in
+            if store.duoTargetIds.isEmpty && !isExpanded {
+                showAvailableDuo = true
             }
         }
     }
@@ -212,7 +223,7 @@ struct ContentView: View {
         let available = store.onlineSlots.filter {
             $0.slotId != store.duoSourceId && !store.duoTargetIds.contains($0.slotId)
         }
-        return DisclosureGroup {
+        return DisclosureGroup(isExpanded: $showAvailableDuo) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(available) { slot in
                     AgentRowView(store: store, slot: slot)
@@ -561,16 +572,10 @@ struct AgentRowView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    Text(slot.label)
+                    Text(slot.displayLabel(in: store.selectedTab))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(StarryTheme.textPrimary)
                         .lineLimit(1)
-                    if slot.manualBackend {
-                        statusBadge("已锁定", color: StarryTheme.amber, background: StarryTheme.amberSoft)
-                    }
-                    if slot.isDefaultPlanner || store.defaultPlanner == slot.slotId {
-                        statusBadge("默认 Planner", color: StarryTheme.accent, background: StarryTheme.accentSoft)
-                    }
                 }
 
                 Text(hostText)
@@ -582,17 +587,24 @@ struct AgentRowView: View {
                     Text(isReservedUnconnected ? "待接入" : slot.statusChinese)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(slotStatusColor(slot))
-                    if !slot.backend.isEmpty {
+                    let badgeText = slot.displayBackendBadge(in: store.selectedTab)
+                    if !badgeText.isEmpty {
                         let backend = slot.backend.lowercased()
                         let isMCPBridge = backend.hasPrefix("mcp:")
-                        let badgeText = backend == "api" ? "纯 API" : (isMCPBridge ? "GUI·MCP" : slot.backend)
-                        let badgeColor = isMCPBridge ? StarryTheme.accent : StarryTheme.textSecondary
-                        let badgeBackground = isMCPBridge ? StarryTheme.accentSoft : StarryTheme.card
+                        let isDesktopGUI = badgeText == "GUI·桌面端"
+                        let badgeColor = isMCPBridge || isDesktopGUI ? StarryTheme.accent : StarryTheme.textSecondary
+                        let badgeBackground = isMCPBridge || isDesktopGUI ? StarryTheme.accentSoft : StarryTheme.card
                         statusBadge(badgeText, color: badgeColor, background: badgeBackground)
                             .help(backend == "api" ? "仅代表 Worker API 通道在线，不代表桌面端已安装或运行" : (isMCPBridge ? "桌面端 MCP 桥接通道：\(slot.backend)（非 CLI 终端）" : "后端：\(slot.backend)"))
                     }
                     if slot.ptyActiveCount > 0 {
                         statusBadge("PTY ×\(slot.ptyActiveCount)", color: StarryTheme.accent, background: StarryTheme.accentSoft)
+                    }
+                    if slot.manualBackend {
+                        statusBadge("已锁定", color: StarryTheme.amber, background: StarryTheme.amberSoft)
+                    }
+                    if slot.isDefaultPlanner || store.defaultPlanner == slot.slotId {
+                        statusBadge("默认 Planner", color: StarryTheme.accent, background: StarryTheme.accentSoft)
                     }
                 }
             }

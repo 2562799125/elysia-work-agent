@@ -6,6 +6,37 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)?
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else {
+            return true
+        }
+
+        sender.setActivationPolicy(.regular)
+        DispatchQueue.main.async {
+            var mainWindow: NSWindow?
+            for window in sender.windows {
+                let titleMatches = window.title.localizedCaseInsensitiveContains(AppInfo.displayName)
+                let identifierMatches = window.identifier?.rawValue == "main"
+                let ordinaryWindow = !(window is NSPanel)
+                if titleMatches || identifierMatches || ordinaryWindow {
+                    mainWindow = window
+                    break
+                }
+            }
+            if let mainWindow {
+                mainWindow.deminiaturize(nil)
+                mainWindow.makeKeyAndOrderFront(nil)
+                mainWindow.orderFrontRegardless()
+            }
+            sender.activate(ignoringOtherApps: true)
+        }
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         onTerminate?()
     }
@@ -92,8 +123,26 @@ private struct MenuBarExtraContent: View {
                 .foregroundStyle(connectionColor)
             Divider()
             Button("显示主窗口") {
-                NSApp.activate(ignoringOtherApps: true)
+                NSApp.setActivationPolicy(.regular)
                 openWindow(id: "main")
+                DispatchQueue.main.async {
+                    var mainWindow: NSWindow?
+                    for window in NSApp.windows {
+                        let titleMatches = window.title.localizedCaseInsensitiveContains(AppInfo.displayName)
+                        let identifierMatches = window.identifier?.rawValue == "main"
+                        let ordinaryWindow = !(window is NSPanel)
+                        if titleMatches || identifierMatches || ordinaryWindow {
+                            mainWindow = window
+                            break
+                        }
+                    }
+                    if let mainWindow {
+                        mainWindow.deminiaturize(nil)
+                        mainWindow.makeKeyAndOrderFront(nil)
+                        mainWindow.orderFrontRegardless()
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
+                }
             }
             Button("引入本地文件夹…") {
                 Task {

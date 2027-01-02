@@ -20,6 +20,10 @@ def test_snapshot_includes_real_sleeping_devices(tmp_path, monkeypatch):
     slots = {slot["slot_id"]: slot for slot in state.snapshot()["slots"]}
     assert slots["win-coder-1"]["status"] == "offline"
     assert slots["win-coder-1"]["display_name"] == "win-yl-codex-gui"
+    assert slots["win-coder-1"]["agent_backend"] == ""
+    assert slots["win-coder-1"]["default_backend"] == ""
+    assert slots["win-coder-1"]["agent_backend"] != "api"
+    assert slots["win-coder-1"]["default_backend"] != "api"
     assert "local-coder-1" not in slots
     assert "mac-codex-2" not in slots
 

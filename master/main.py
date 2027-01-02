@@ -601,12 +601,14 @@ class HubState:
                 "capabilities": device.get("capabilities") or [],
                 "role": role,
                 "agent_backend": backend,
+                "backend": backend,
                 "default_backend": backend,
+                "effective_backends": [],
                 "status": "offline",
                 "display_name": str(binding.get("display_name") or _canonical_slot_display_name(slot_id, device.get("host_name", ""), backend, backend)),
                 "tailscale_ip": "",
             }
-            slots.append(self.public_slot(offline))
+            slots.append(offline)
             known_slot_ids.add(slot_id)
         return {
             "type": "snapshot",

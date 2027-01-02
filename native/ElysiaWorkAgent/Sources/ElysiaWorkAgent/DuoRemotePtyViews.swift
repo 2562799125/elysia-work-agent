@@ -11,15 +11,15 @@ struct DuoView: View {
     var body: some View {
         HStack(spacing: 12) {
             initiatorColumn
-                .frame(width: 268)
+                .frame(minWidth: 220, idealWidth: 245, maxWidth: 280)
                 .frame(maxHeight: .infinity)
 
             timelineColumn
-                .frame(minWidth: 380, maxWidth: .infinity)
+                .frame(minWidth: 260, maxWidth: .infinity)
                 .frame(maxHeight: .infinity)
 
             targetsColumn
-                .frame(width: 320)
+                .frame(minWidth: 225, idealWidth: 260, maxWidth: 310)
                 .frame(maxHeight: .infinity)
         }
         .padding(14)
@@ -50,11 +50,11 @@ struct DuoView: View {
                 Text("选择源端")
                     .tag("")
                 ForEach(store.onlineSlots) { slot in
-                    Text("● \(slot.label)")
+                    Text("● \(slot.displayLabel(in: .duo))")
                         .tag(slot.slotId)
                 }
                 ForEach(store.slots.filter { !$0.isOnline }) { slot in
-                    Text("○ \(slot.label)")
+                    Text("○ \(slot.displayLabel(in: .duo))")
                         .tag(slot.slotId)
                 }
             }
@@ -107,13 +107,20 @@ struct DuoView: View {
 
     private func sourceStatusCard(_ source: AgentSlot) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
+            HStack(alignment: .top, spacing: 7) {
                 Circle()
                     .fill(duoSlotColor(source))
                     .frame(width: 9, height: 9)
-                Text(source.isOnline ? source.statusChinese : "离线")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(duoSlotColor(source))
+                    .padding(.top, 3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(source.displayLabel(in: .duo))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                        .lineLimit(1)
+                    Text(source.isOnline ? source.statusChinese : "离线")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(duoSlotColor(source))
+                }
                 Spacer(minLength: 0)
                 if source.ptyActiveCount > 0 {
                     Text("PTY ×\(source.ptyActiveCount)")
@@ -127,8 +134,9 @@ struct DuoView: View {
 
             HStack(spacing: 5) {
                 duoPill(source.role, color: StarryTheme.textSecondary)
-                if !source.backend.isEmpty {
-                    duoPill(source.backend, color: StarryTheme.accent)
+                let backendBadge = source.displayBackendBadge(in: .duo)
+                if !backendBadge.isEmpty {
+                    duoPill(backendBadge, color: StarryTheme.accent)
                 }
             }
 

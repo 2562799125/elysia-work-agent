@@ -4,12 +4,12 @@ import SwiftUI
 // MARK: - Application metadata
 
 enum AppInfo {
-    static let displayName = "elysia work agent v2.05"
+    static let displayName = "elysia work agent v2.06"
     static let bundleId = "com.elysia.workagent.native"
-    static let shortVersion = "2.05"
-    static let build = "11"
-    static let tag = "v2.05"
-    static let versionBadge = "v2.05"
+    static let shortVersion = "2.06"
+    static let build = "12"
+    static let tag = "v2.06"
+    static let versionBadge = "v2.06"
     static let versionLabel = versionBadge
 }
 
@@ -418,6 +418,37 @@ struct AgentSlot: Identifiable, Hashable {
 
     var label: String {
         displayName.isEmpty ? slotId : displayName
+    }
+
+    func displayLabel(in tab: WorkbenchTab) -> String {
+        guard tab == .duo else {
+            return label
+        }
+        let normalizedSlotID = slotId.lowercased()
+        if normalizedSlotID == "mac-antigravity" {
+            return "mac-antigravity-gui"
+        }
+        if label.lowercased().hasSuffix("-cli") {
+            return String(label.dropLast(4)) + "-gui"
+        }
+        return label
+    }
+
+    func displayBackendBadge(in tab: WorkbenchTab) -> String {
+        let normalizedBackend = backend.lowercased()
+        if tab == .duo && normalizedBackend == "cli:agy" {
+            return "GUI·桌面端"
+        }
+        if normalizedBackend.hasPrefix("mcp:") {
+            return "GUI·MCP"
+        }
+        if normalizedBackend == "api" {
+            return "纯 API"
+        }
+        if !isOnline && backend.isEmpty {
+            return "离线"
+        }
+        return backend
     }
 
     var statusChinese: String {
