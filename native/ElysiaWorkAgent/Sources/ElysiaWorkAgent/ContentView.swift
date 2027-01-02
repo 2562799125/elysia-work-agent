@@ -46,6 +46,16 @@ struct ContentView: View {
         .sheet(isPresented: $store.showPendingReviewsSheet) {
             PendingReviewsSheet(store: store)
         }
+        .onAppear {
+            if !store.offlineItems.isEmpty {
+                showOffline = true
+            }
+        }
+        .onChange(of: store.offlineItems.count) { _, count in
+            if count > 0 {
+                showOffline = true
+            }
+        }
     }
 
     // MARK: - Sidebar
@@ -99,6 +109,7 @@ struct ContentView: View {
                             role: "coder",
                             slots: cliExecutionSlots
                         )
+                        mcpBridgeNodesDisclosure
                         apiNodesDisclosure
                     case .duo:
                         duoSourceSection
@@ -129,20 +140,41 @@ struct ContentView: View {
     }
 
     private var cliControlSlots: [AgentSlot] {
-        let cliSlots = store.onlineSlots.filter { $0.backend.lowercased().hasPrefix("cli:") }
-        guard let rawBrain = store.selectedChat?.brain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawBrain.isEmpty else {
-            return cliSlots.isEmpty ? store.plannerSlots.filter { $0.isOnline && $0.backend.lowercased() != "api" } : cliSlots
-        }
+        let rawBrain = store.selectedChat?.brain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let brain = rawBrain.hasPrefix("cli:") ? String(rawBrain.dropFirst("cli:".count)) : rawBrain
-        let matching = cliSlots.filter { cliNodeMatches($0, brain: brain) }
-        let ordered = matching + cliSlots.filter { !matching.contains($0) }
-        return ordered.isEmpty ? store.plannerSlots.filter { $0.isOnline && $0.backend.lowercased() != "api" } : ordered
+        return store.onlineSlots
+            .filter { slot in
+                let backend = slot.backend.lowercased()
+                guard backend.hasPrefix("cli:") else { return false }
+                let role = slot.role.lowercased()
+                return role == "planner"
+                    || role == "reviewer"
+                    || slot.isDefaultPlanner
+                    || (!brain.isEmpty && cliNodeMatches(slot, brain: brain))
+            }
+            .sorted { lhs, rhs in
+                let lhsMatches = !brain.isEmpty && cliNodeMatches(lhs, brain: brain)
+                let rhsMatches = !brain.isEmpty && cliNodeMatches(rhs, brain: brain)
+                if lhsMatches != rhsMatches {
+                    return lhsMatches && !rhsMatches
+                }
+                return lhs.slotId.localizedCaseInsensitiveCompare(rhs.slotId) == .orderedAscending
+            }
     }
 
     private var cliExecutionSlots: [AgentSlot] {
-        store.onlineSlots.filter {
-            $0.backend.lowercased() != "api" || $0.ptyShell || $0.ptyActiveCount > 0
+        let controlIDs = Set(cliControlSlots.map(\.slotId))
+        return store.onlineSlots.filter { slot in
+            let backend = slot.backend.lowercased()
+            let isCLIOrPTY = backend.hasPrefix("cli:") || slot.ptyShell || slot.ptyActiveCount > 0
+            return isCLIOrPTY
+                && !backend.hasPrefix("mcp:")
+                && !controlIDs.contains(slot.slotId)
         }
+    }
+
+    private var mcpBridgeNodes: [AgentSlot] {
+        store.onlineSlots.filter { $0.backend.lowercased().hasPrefix("mcp:") }
     }
 
     private var pureAPINodes: [AgentSlot] {
@@ -189,6 +221,19 @@ struct ContentView: View {
             .padding(.top, 6)
         } label: {
             sidebarDisclosureLabel("可加入节点 (\(available.count))", icon: "plus.circle")
+        }
+    }
+
+    private var mcpBridgeNodesDisclosure: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(mcpBridgeNodes) { slot in
+                    AgentRowView(store: store, slot: slot)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            sidebarDisclosureLabel("MCP 桥接节点 (\(mcpBridgeNodes.count))", icon: "desktopcomputer")
         }
     }
 
@@ -538,8 +583,13 @@ struct AgentRowView: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(slotStatusColor(slot))
                     if !slot.backend.isEmpty {
-                        statusBadge(slot.backend.lowercased() == "api" ? "纯 API" : slot.backend, color: StarryTheme.textSecondary, background: StarryTheme.card)
-                            .help(slot.backend.lowercased() == "api" ? "仅代表 Worker API 通道在线，不代表桌面端已安装或运行" : "后端：\(slot.backend)")
+                        let backend = slot.backend.lowercased()
+                        let isMCPBridge = backend.hasPrefix("mcp:")
+                        let badgeText = backend == "api" ? "纯 API" : (isMCPBridge ? "GUI·MCP" : slot.backend)
+                        let badgeColor = isMCPBridge ? StarryTheme.accent : StarryTheme.textSecondary
+                        let badgeBackground = isMCPBridge ? StarryTheme.accentSoft : StarryTheme.card
+                        statusBadge(badgeText, color: badgeColor, background: badgeBackground)
+                            .help(backend == "api" ? "仅代表 Worker API 通道在线，不代表桌面端已安装或运行" : (isMCPBridge ? "桌面端 MCP 桥接通道：\(slot.backend)（非 CLI 终端）" : "后端：\(slot.backend)"))
                     }
                     if slot.ptyActiveCount > 0 {
                         statusBadge("PTY ×\(slot.ptyActiveCount)", color: StarryTheme.accent, background: StarryTheme.accentSoft)

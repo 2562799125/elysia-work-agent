@@ -50,6 +50,49 @@ _SLOT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,47}$")
 _BACKEND_RE = re.compile(r"^(api|external_mcp|cli:[a-z0-9_-]+|mcp:[a-z0-9_-]+)$")
 
 
+def _canonical_slot_display_name(
+    slot_id: str,
+    host_name: str,
+    backend: str,
+    default_backend: str = "",
+    pinned_display_name: str = "",
+) -> str:
+    """Return a stable human-readable name without changing the slot id."""
+    if pinned_display_name:
+        return pinned_display_name
+
+    sid = str(slot_id or "")
+    lowered = sid.lower()
+    backend_values = (str(backend or "").lower(), str(default_backend or "").lower())
+    kind = ""
+    if any(value.startswith("mcp:") for value in backend_values):
+        kind = "gui"
+    elif any(value.startswith("cli:") for value in backend_values):
+        kind = "cli"
+    elif any(value == "api" for value in backend_values):
+        kind = "api"
+    elif "coder" in lowered or "win" in lowered:
+        kind = "gui"
+
+    if lowered.startswith("mac-"):
+        device = "mac"
+    elif lowered.startswith("win-"):
+        host_code = "".join(char for char in str(host_name or "").lower() if char.isalnum())
+        device = f"win-{host_code[:3]}" if host_code else "win"
+    else:
+        device = lowered.split("-", 1)[0] if "-" in lowered else lowered
+
+    agent_source = " ".join((lowered, *backend_values))
+    agent = next((name for marker, name in (
+        ("antigravity", "antigravity"), ("agy", "antigravity"), ("codex", "codex"),
+        ("coder", "codex"), ("gemini", "gemini"), ("claude", "claude"),
+        ("codebuddy", "codebuddy"),
+    ) if marker in agent_source), "")
+    if not agent or not kind:
+        return sid
+    return f"{device}-{agent}-{kind}"
+
+
 def backend_catalog(slot: dict[str, Any] | None = None) -> dict[str, str]:
     """Merge built-ins with capabilities declared by an individual Worker.
 
@@ -496,7 +539,8 @@ class HubState:
     def public_slot(self, slot: dict[str, Any]) -> dict[str, Any]:
         public = {k: v for k, v in slot.items() if k not in {"ws", "logs", "peer_host"}}
         binding = self.db.get_node_binding(slot.get("slot_id", "")) or {}
-        public.update({"pinned_role": binding.get("role", ""), "pinned_backend": binding.get("backend", ""), "display_name": binding.get("display_name", ""), "is_default_planner": bool(binding.get("is_default_planner", 0)), "spawn_local": bool(binding.get("spawn_local", 0))})
+        pinned_display_name = str(binding.get("display_name") or "")
+        public.update({"pinned_role": binding.get("role", ""), "pinned_backend": binding.get("backend", ""), "display_name": pinned_display_name or _canonical_slot_display_name(slot.get("slot_id", ""), slot.get("host_name", ""), slot.get("agent_backend", ""), slot.get("default_backend", "")), "is_default_planner": bool(binding.get("is_default_planner", 0)), "spawn_local": bool(binding.get("spawn_local", 0))})
         peer_host = slot.get("peer_host", "")
         try:
             if ipaddress.ip_address(peer_host) in ipaddress.ip_network("100.64.0.0/10"):
@@ -534,9 +578,39 @@ class HubState:
 
     def snapshot(self) -> dict[str, Any]:
         providers = self.pool.status()
+        slots = [self.public_slot(x) for x in self.slots.values()]
+        known_slot_ids = {str(item.get("slot_id") or "") for item in self.slots.values()}
+        for device in self.db.list_devices():
+            slot_id = str(device.get("slot_id") or "")
+            if not slot_id or slot_id in known_slot_ids:
+                continue
+            if device.get("status") == "revoked" or slot_id.startswith("local-"):
+                continue
+            binding = self.db.get_node_binding(slot_id)
+            if not binding and slot_id in {"mac-gemini", "mac-codex-2", "win-yl"}:
+                continue
+            binding = binding or {}
+            backend = str(binding.get("backend") or "")
+            role = str(binding.get("role") or "general")
+            offline = {
+                "device_id": device.get("device_id", ""),
+                "slot_id": slot_id,
+                "host_name": device.get("host_name", ""),
+                "worker_version": device.get("worker_version", ""),
+                "last_seen": device.get("last_seen"),
+                "capabilities": device.get("capabilities") or [],
+                "role": role,
+                "agent_backend": backend,
+                "default_backend": backend,
+                "status": "offline",
+                "display_name": str(binding.get("display_name") or _canonical_slot_display_name(slot_id, device.get("host_name", ""), backend, backend)),
+                "tailscale_ip": "",
+            }
+            slots.append(self.public_slot(offline))
+            known_slot_ids.add(slot_id)
         return {
             "type": "snapshot",
-            "slots": [self.public_slot(x) for x in self.slots.values()],
+            "slots": slots,
             "keys": providers,
             "pool": providers,
             "providers": providers,
