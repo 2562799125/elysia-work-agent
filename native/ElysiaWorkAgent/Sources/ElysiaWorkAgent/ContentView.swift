@@ -120,11 +120,16 @@ struct ContentView: View {
                             role: "coder",
                             slots: cliExecutionSlots
                         )
-                        mcpBridgeNodesDisclosure
-                        apiNodesDisclosure
+                        if !mcpBridgeNodes.isEmpty {
+                            mcpBridgeNodesDisclosure
+                        }
+                        if !pureAPINodes.isEmpty {
+                            apiNodesDisclosure
+                        }
                     case .duo:
                         duoSourceSection
                         duoTargetSection
+                        guiBridgeTargetsSection
                         availableDuoNodesDisclosure
                     case .remote:
                         sidebarSection(
@@ -135,7 +140,9 @@ struct ContentView: View {
                         )
                     }
 
-                    offlineDisclosure
+                    if (store.selectedTab == .duo || store.selectedTab == .remote) && !store.offlineItems.isEmpty {
+                        offlineDisclosure
+                    }
 
                     if store.selectedTab != .remote {
                         pipelinesDisclosure
@@ -177,15 +184,20 @@ struct ContentView: View {
         let controlIDs = Set(cliControlSlots.map(\.slotId))
         return store.onlineSlots.filter { slot in
             let backend = slot.backend.lowercased()
-            let isCLIOrPTY = backend.hasPrefix("cli:") || slot.ptyShell || slot.ptyActiveCount > 0
+            let isCLIOrPTY = backend.hasPrefix("cli:")
+                || backend == "mcp:codex-mac"
+                || slot.ptyShell
+                || slot.ptyActiveCount > 0
             return isCLIOrPTY
-                && !backend.hasPrefix("mcp:")
                 && !controlIDs.contains(slot.slotId)
         }
     }
 
     private var mcpBridgeNodes: [AgentSlot] {
-        store.onlineSlots.filter { $0.backend.lowercased().hasPrefix("mcp:") }
+        store.onlineSlots.filter {
+            let backend = $0.backend.lowercased()
+            return backend.hasPrefix("mcp:") && backend != "mcp:codex-mac"
+        }
     }
 
     private var pureAPINodes: [AgentSlot] {
@@ -219,9 +231,44 @@ struct ContentView: View {
         )
     }
 
+    private var guiBridgeTargetsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("本机 GUI 桌面端（GUI·AX）", systemImage: "macwindow.on.rectangle")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(StarryTheme.textPrimary)
+
+            ForEach(store.guiBridgeTargets) { target in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(target.isOnline ? StarryTheme.green : StarryTheme.textMuted)
+                        .frame(width: 8, height: 8)
+
+                    Text(target.displayName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StarryTheme.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+                    statusBadge("GUI·AX", color: StarryTheme.accent, background: StarryTheme.accentSoft)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .background(StarryTheme.card.opacity(0.5))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .padding(.top, 2)
+    }
+
     private var availableDuoNodesDisclosure: some View {
         let available = store.onlineSlots.filter {
-            $0.slotId != store.duoSourceId && !store.duoTargetIds.contains($0.slotId)
+            let backend = $0.backend.lowercased()
+            let isMacAntigravity = $0.slotId.lowercased() == "mac-antigravity"
+            let isPureCLI = backend == "mcp:codex-mac"
+                || (backend.hasPrefix("cli:") && !isMacAntigravity)
+            return $0.slotId != store.duoSourceId
+                && !store.duoTargetIds.contains($0.slotId)
+                && !isPureCLI
         }
         return DisclosureGroup(isExpanded: $showAvailableDuo) {
             VStack(alignment: .leading, spacing: 6) {

@@ -11,20 +11,20 @@ struct DuoView: View {
     private let emptyStateMessage = "双端交流用于跨桌面端 Agent（MCP 桌面端 / 节点通道）协同派发。左侧选发起端，右侧勾选执行端，可直接并发下发指令。"
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             initiatorColumn
-                .frame(minWidth: 220, idealWidth: 245, maxWidth: 280)
+                .frame(minWidth: 195, idealWidth: 215, maxWidth: 240)
                 .frame(maxHeight: .infinity)
 
             timelineColumn
-                .frame(minWidth: 260, maxWidth: .infinity)
+                .frame(minWidth: 215, maxWidth: .infinity)
                 .frame(maxHeight: .infinity)
 
             targetsColumn
-                .frame(minWidth: 225, idealWidth: 260, maxWidth: 310)
+                .frame(minWidth: 215, idealWidth: 245, maxWidth: 290)
                 .frame(maxHeight: .infinity)
         }
-        .padding(14)
+        .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(StarryTheme.bg)
         .onAppear {
