@@ -1016,7 +1016,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .frame(width: 640, height: 620)
+        .frame(width: 680, height: 620)
         .background(StarryTheme.bg)
         .onAppear {
             selectedRepoPath = store.repoPath
@@ -1119,31 +1119,42 @@ struct SettingsView: View {
 
     private var cliAccountsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("本地 CLI 订阅账号")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(StarryTheme.textPrimary)
                     Text("支持同平台保存多个隔离账号；开启「同号互斥」后，若本机对应桌面端正在运行则禁止启动 CLI，避免封号。")
                         .font(.system(size: 11))
                         .foregroundStyle(StarryTheme.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Picker("类型筛选", selection: $accountKindFilter) {
-                    Text("全部").tag("all")
-                    Text("Agent GUI 端").tag("gui")
-                    Text("Agent CLI 端").tag("cli")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 260)
+                HStack(spacing: 8) {
+                    Picker("类型筛选", selection: $accountKindFilter) {
+                        Text("全部").tag("all")
+                        Text("Agent GUI 端").tag("gui")
+                        Text("Agent CLI 端").tag("cli")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 260)
 
-                Button {
-                    Task { await store.refreshCliAccounts() }
-                } label: {
-                    Label("刷新状态", systemImage: "arrow.clockwise")
-                        .font(.system(size: 11))
+                    Button {
+                        Task { await store.discoverLocalAccounts() }
+                    } label: {
+                        Label("探测本机", systemImage: "sparkle.magnifyingglass")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        Task { await store.refreshCliAccounts() }
+                    } label: {
+                        Label("刷新状态", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
             }
 
             if store.cliAccounts.isEmpty {
@@ -1152,7 +1163,7 @@ struct SettingsView: View {
                     .foregroundStyle(StarryTheme.textMuted)
                     .padding(.vertical, 8)
             } else {
-                LazyVStack(spacing: 10) {
+                VStack(spacing: 10) {
                     ForEach(store.cliAccounts.filter { accountKindFilter == "all" || $0.endpointKind == accountKindFilter }) { account in
                         cliAccountCard(account)
                     }
@@ -1160,7 +1171,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("添加 CLI 账号")
+                Text(newCliEndpointKind == "gui" ? "添加 GUI 桌面端" : "添加 CLI 账号")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(StarryTheme.textPrimary)
 
@@ -1201,16 +1212,18 @@ struct SettingsView: View {
                     }
                 }
 
-                HStack(spacing: 16) {
-                    Toggle("创建独立隔离配置目录（推荐，支持同平台多账号）", isOn: $newCliIsolated)
-                        .font(.system(size: 11))
-                    Toggle("与桌面 GUI 共用同一账号（启用防封互斥）", isOn: $newCliSharesGui)
-                        .font(.system(size: 11))
+                if newCliEndpointKind == "cli" {
+                    HStack(spacing: 16) {
+                        Toggle("创建独立隔离配置目录（推荐，支持同平台多账号）", isOn: $newCliIsolated)
+                            .font(.system(size: 11))
+                        Toggle("与桌面 GUI 共用同一账号（启用防封互斥）", isOn: $newCliSharesGui)
+                            .font(.system(size: 11))
+                    }
                 }
 
                 HStack {
                     Spacer()
-                    Button(addingCliAccount ? "添加中…" : "＋ 添加 CLI 账号") {
+                    Button(addingCliAccount ? "添加中…" : (newCliEndpointKind == "gui" ? "＋ 添加 GUI 桌面端" : "＋ 添加 CLI 账号")) {
                         let label = newCliLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !label.isEmpty else { return }
                         addingCliAccount = true
@@ -1219,9 +1232,9 @@ struct SettingsView: View {
                             let ok = await store.createCliAccount(
                                 platform: newCliPlatform,
                                 label: label,
-                                isolated: newCliIsolated,
-                                sharesGuiAccount: newCliSharesGui,
-                                guiAppName: newCliSharesGui ? guiApp : "",
+                                isolated: newCliEndpointKind == "gui" ? false : newCliIsolated,
+                                sharesGuiAccount: newCliEndpointKind == "gui" ? true : newCliSharesGui,
+                                guiAppName: newCliEndpointKind == "gui" ? guiApp : (newCliSharesGui ? guiApp : ""),
                                 endpointKind: newCliEndpointKind,
                                 accountSource: newCliAccountSource,
                                 relayUrl: newCliRelayUrl.trimmingCharacters(in: .whitespacesAndNewlines)

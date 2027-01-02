@@ -56,6 +56,28 @@ def test_cli_accounts_crud_and_activation(tmp_path, monkeypatch):
     assert after[0]["is_active"] is True
 
 
+def test_cli_accounts_discover(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB_PATH", tmp_path / "discover.db")
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(main.shutil, "which", lambda name: name if name in {"codex", "agy"} else None)
+    monkeypatch.setattr(main, "_gui_app_installed", lambda app_name: app_name == "Antigravity")
+    client = _client(tmp_path)
+    headers = {"Authorization": "Bearer test-token-cli-accounts"}
+
+    first = client.post("/api/cli-accounts/discover", headers=headers)
+    assert first.status_code == 200
+    body = first.json()
+    assert {(row["platform"], row["endpoint_kind"]) for row in body["added"]} == {("agy", "gui")}
+    assert {row["platform"] for row in body["accounts"]} <= {"agy", "codex"}
+    assert not any(row["platform"] in {"gemini", "claude", "codebuddy"} for row in body["accounts"])
+    assert sum(1 for row in body["accounts"] if row["platform"] == "agy" and row["endpoint_kind"] == "gui") == 1
+
+    second = client.post("/api/cli-accounts/discover", headers=headers)
+    assert second.status_code == 200
+    assert second.json()["added"] == []
+    assert len(second.json()["accounts"]) == len(body["accounts"])
+
+
 def test_cli_account_endpoint_fields_and_terminal_mutex(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "endpoint.db")
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))

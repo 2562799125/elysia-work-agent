@@ -1402,6 +1402,22 @@ private final class JSONDictBox: @unchecked Sendable {
         }
     }
 
+    func discoverLocalAccounts() async {
+        do {
+            let json = try await requestJSON(path: "/api/cli-accounts/discover", method: "POST")
+            let added = (json["added"] as? [[String: Any]]) ?? []
+            let rows = (json["accounts"] as? [[String: Any]]) ?? []
+            cliAccounts = rows.compactMap(CliAccount.init(dict:))
+            if added.isEmpty {
+                showToast("已全部识别，无新增本机账号")
+            } else {
+                showToast("已探测并新增 \(added.count) 个本机账号")
+            }
+        } catch {
+            presentError(error, fallback: "探测本机账号失败")
+        }
+    }
+
     func createCliAccount(
         platform: String,
         label: String,

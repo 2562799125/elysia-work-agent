@@ -188,24 +188,6 @@ struct DuoView: View {
                 }
                 .buttonStyle(.bordered)
             }
-
-            if source.hasTerminalBackend {
-                Button {
-                    store.openTerminal(for: source.slotId)
-                } label: {
-                    Label("进终端", systemImage: "terminal")
-                }
-                .buttonStyle(.bordered)
-            }
-
-            Button {
-                Task {
-                    await store.refreshAll()
-                }
-            } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
         }
         .font(.system(size: 10, weight: .medium))
         .controlSize(.small)
@@ -504,12 +486,6 @@ struct DuoView: View {
                 }
                 .buttonStyle(.bordered)
 
-                if slot.hasTerminalBackend {
-                    Button("进终端") {
-                        store.openTerminal(for: slot.slotId)
-                    }
-                    .buttonStyle(.bordered)
-                }
             }
             .font(.system(size: 10, weight: .medium))
             .controlSize(.small)

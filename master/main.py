@@ -2143,6 +2143,58 @@ ALLOWED_ENDPOINT_KINDS = {"gui", "cli"}
 ALLOWED_ACCOUNT_SOURCES = {"official", "relay"}
 
 
+def _gui_app_installed(app_name: str) -> bool:
+    if sys.platform != "darwin":
+        return False
+    name = str(app_name or "").strip()
+    if not name:
+        return False
+    return (
+        Path.home().joinpath("Applications", f"{name}.app").is_dir()
+        or Path(chr(47), "Applications", f"{name}.app").is_dir()
+    )
+
+
+def _discover_local_agent_accounts() -> list[dict[str, Any]]:
+    discovered: list[dict[str, Any]] = []
+    installed_gui: dict[str, bool] = {
+        platform: _gui_app_installed(app_name)
+        for platform, app_name in DEFAULT_GUI_APPS.items()
+    }
+    for platform, app_name in DEFAULT_GUI_APPS.items():
+        if installed_gui[platform]:
+            discovered.append({
+                "endpoint_kind": "gui",
+                "account_source": "official",
+                "platform": platform,
+                "label": f"{app_name} 桌面端",
+                "gui_app_name": app_name,
+                "shares_gui_account": True,
+            })
+
+    cli_display_names = {
+        "agy": "Antigravity",
+        "codex": "Codex",
+        "claude": "Claude",
+        "gemini": "Gemini",
+        "codebuddy": "CodeBuddy",
+    }
+    for platform, display_name in cli_display_names.items():
+        if not shutil.which(platform):
+            continue
+        gui_app_name = DEFAULT_GUI_APPS.get(platform, "")
+        gui_installed = bool(gui_app_name and installed_gui.get(platform, False))
+        discovered.append({
+            "endpoint_kind": "cli",
+            "account_source": "official",
+            "platform": platform,
+            "label": f"{display_name} CLI 默认",
+            "gui_app_name": gui_app_name if gui_installed else "",
+            "shares_gui_account": gui_installed,
+        })
+    return discovered
+
+
 def _cli_account_fields(payload: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for name, allowed, default in (
@@ -2280,6 +2332,49 @@ def _enrich_cli_account(account: dict[str, Any]) -> dict[str, Any]:
 async def list_cli_accounts(platform: Optional[str] = None) -> dict[str, Any]:
     rows = state.db.list_cli_accounts(platform=platform)
     return {"accounts": [_enrich_cli_account(r) for r in rows]}
+
+
+@app.post("/api/cli-accounts/discover", dependencies=[Depends(require_token)])
+async def discover_cli_accounts(request: Request) -> dict[str, Any]:
+    existing = state.db.list_cli_accounts()
+    added: list[dict[str, Any]] = []
+    for candidate in _discover_local_agent_accounts():
+        platform = str(candidate["platform"])
+        endpoint_kind = str(candidate["endpoint_kind"])
+        if any(
+            str(row.get("platform") or "") == platform
+            and str(row.get("endpoint_kind") or "") == endpoint_kind
+            and str(row.get("profile_dir") or "") == ""
+            for row in existing
+        ):
+            continue
+        had_platform = any(str(row.get("platform") or "") == platform for row in existing)
+        row = state.db.create_cli_account(
+            platform=platform,
+            label=str(candidate["label"]),
+            profile_dir="",
+            shares_gui_account=bool(candidate["shares_gui_account"]),
+            gui_app_name=str(candidate.get("gui_app_name") or ""),
+            is_active=False,
+            endpoint_kind=endpoint_kind,
+            account_source=str(candidate["account_source"]),
+        )
+        # Database creation keeps the first account active for normal manual
+        # creation. Discovery records must remain inactive when no account for
+        # this platform existed yet, so discovery never selects a main account.
+        if not had_platform and row.get("is_active"):
+            row = state.db.update_cli_account(row["id"], is_active=False) or row
+        existing.append(row)
+        added.append(row)
+    state.db.audit(
+        "cli_account_discover",
+        detail=json.dumps(added, ensure_ascii=False),
+        operator=plugin_operator(request),
+    )
+    return {
+        "added": added,
+        "accounts": [_enrich_cli_account(r) for r in state.db.list_cli_accounts()],
+    }
 
 
 @app.post("/api/cli-accounts", dependencies=[Depends(require_token)])
