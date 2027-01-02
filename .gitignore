@@ -28,6 +28,9 @@ master/data/
 windows_worker_bundle.zip
 master/local.log
 native/ElysiaWorkAgent/.build/
+mac_gui_bridge/.build/
+mac_gui_bridge/config.json
+*.pid
 native/build/
 
 # Certificates, keys, IDE and mobile signing files

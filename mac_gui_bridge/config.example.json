@@ -1,0 +1,45 @@
+{
+  "bridge_id": "bridge-macos-example",
+  "host_name": "YOUR-MAC-NAME",
+  "master_url": "ws://127.0.0.1:8000/ws/gui-bridge",
+  "hub_token": "",
+  "default_permission_mode": "review",
+  "allow_auto_mode": false,
+  "account_group_id": "example-account-group",
+  "audit_log_path": "~/Library/Logs/AgentGuiBridge/audit.jsonl",
+  "app_profiles": [
+    {
+      "app_profile": "chatgpt",
+      "bundle_identifiers": ["com.openai.chat"],
+      "window_title_hints": [],
+      "input_role_hints": ["AXTextArea", "AXTextField", "AXComboBox"],
+      "send_role_hints": ["AXButton"],
+      "stop_role_hints": ["AXButton"],
+      "reply_role_hints": ["AXStaticText", "AXTextArea", "AXWebArea"],
+      "account_identifier": "example-chatgpt-account",
+      "account_group_id": "example-account-group"
+    },
+    {
+      "app_profile": "codex",
+      "bundle_identifiers": ["com.openai.codex"],
+      "window_title_hints": [],
+      "input_role_hints": ["AXTextArea", "AXTextField", "AXComboBox"],
+      "send_role_hints": ["AXButton"],
+      "stop_role_hints": ["AXButton"],
+      "reply_role_hints": ["AXStaticText", "AXTextArea", "AXWebArea"],
+      "account_identifier": "example-codex-account",
+      "account_group_id": "example-account-group"
+    },
+    {
+      "app_profile": "antigravity",
+      "bundle_identifiers": ["com.google.Antigravity"],
+      "window_title_hints": [],
+      "input_role_hints": ["AXTextArea", "AXTextField", "AXComboBox"],
+      "send_role_hints": ["AXButton"],
+      "stop_role_hints": ["AXButton"],
+      "reply_role_hints": ["AXStaticText", "AXTextArea", "AXWebArea"],
+      "account_identifier": "example-antigravity-account",
+      "account_group_id": "example-account-group"
+    }
+  ]
+}

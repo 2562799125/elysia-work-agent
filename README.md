@@ -18,8 +18,16 @@ worker/
   agent_runner.py      内置 Coding/Review Agent 和外部 CLI 适配器
 mac_mcp/
   codex_mac_server.py  本机 loopback 只读 codex-mac MCP 服务端（HMAC 会话防重启断链）
+mac_gui_bridge/
+  Sources/             Swift macOS GUI Bridge（AgentGuiBridgeCore + 可见审批窗口 App）
+  Tests/               FakeAccessibilityProvider 单元测试（10/10）
+docs/
+  GUI_BRIDGE_V3_DESIGN.md  v3.00 架构、协议、安全边界与分阶段计划
+  MACOS_ACCEPTANCE_V3.md   v3.00 自动化已验证项与 12 步实机验收清单
+scripts/
+  start_gui_bridge.sh / stop_gui_bridge.sh  GUI Bridge 启停脚本（PID 管理）
 native/
-  ElysiaWorkAgent/     macOS 14+ 原生 SwiftUI 客户端（elysia work agent v1.04）
+  ElysiaWorkAgent/     macOS 14+ 原生 SwiftUI 客户端（elysia work agent）
 ios/
   ElysiaWorkAgentMobile/ iOS 原生 SwiftUI 配套操控端（elysia mobile）
 start_local.py         单机模式启动 Master、可选 codex-mac MCP 和 3 个本机 Worker
@@ -76,6 +84,33 @@ AGENT_CLI=aider
 ```
 
 `API_KEYS` 和 `AGENT_MODEL` 均可留空。只需配置随机 `HUB_TOKEN` 就能进入面板或 macOS 客户端「设置 → 账号配置」管理本地 CLI 账号与 API。
+
+## v3.00 更新原因：受控本机 GUI Bridge（接入 ChatGPT.app / Codex.app / Antigravity.app）
+
+### 为什么要做这次更新？
+- 此前平台中的 `mcp:codex-mac`（及 `multi-agent-workbench` 派发）底层调用的都是 `codex exec` **CLI**，既不能把指令直接发进桌面端聊天窗口，也不方便在桌面端实时查看会话记录；之前将 `mcp:codex-mac` 显示为 `mac-codex-gui` 也容易引起误解。
+- 从 **v3.00** 开始：
+  1. **如实正名 CLI 通道**：`mcp:codex-mac` 修正为 `mac-codex-cli`（徽标 `CLI·MCP`），并移除 `codex_mac_server.py` 的 `--ephemeral`，让会话落盘保存以便追溯和 `codex resume`。
+  2. **新增受控本机 GUI Bridge（`mac_gui_bridge/`）**：采用 `Antigravity → Master MCP → 仅 loopback WebSocket (/ws/gui-bridge) → Swift GUI Bridge → macOS Accessibility API → 桌面端窗口 → 回写 Master` 的安全链路，严禁上游 Agent 直接运行 `osascript` / `cliclick` / `pyautogui` 或坐标点击主控。
+
+### 核心安全约束
+- **仅限 loopback**：`/ws/gui-bridge` 拒绝任何非 `127.0.0.1` / `localhost` / `::1` 连接（`4403`），并以 `HUB_TOKEN` 鉴权（`4401`）。
+- **默认 `review` 审批模式**：发送前必须在可见 SwiftUI 窗口点击「批准发送」/「拒绝」/「取消任务」；严禁开放 `turbo`。
+- **可验证控件与防伪造成功**：输入框/发送按钮不唯一时返回 `ambiguous_input_control` / `ambiguous_send_control`；填入后必须回读校验（失败返回 `prompt_verification_failed`）；空回复或无法可靠读取时必须返回 `reply_not_detected` / `manual_copy_required` / `unsupported`，绝不伪造成功。
+- **统一账号组互斥**：`cli_accounts` 新增 `account_group_id`，与 GUI Bridge 共享租约锁（CLI 运行中拒绝 GUI 返回 `409 account_busy`，反之亦然），重启与断线自动收敛并释放锁。
+- **Master MCP 新增 4 个工具**：`list_gui_bridges`、`submit_gui_message`、`get_gui_job_status`、`cancel_gui_job`。
+- **审计脱敏**：仅保存哈希、长度、状态和错误码，不记录 Token、Cookie、API Key 或完整 prompt/回复。
+
+### 快速启动 GUI Bridge 与实机验收
+```bash
+cp -n mac_gui_bridge/config.example.json mac_gui_bridge/config.json
+# 编辑 config.json（切勿提交真实 Token）
+swift build -c release --package-path mac_gui_bridge
+./scripts/start_gui_bridge.sh
+# 停止
+./scripts/stop_gui_bridge.sh
+```
+详见 [docs/GUI_BRIDGE_V3_DESIGN.md](docs/GUI_BRIDGE_V3_DESIGN.md)、[mac_gui_bridge/README.md](mac_gui_bridge/README.md) 与 [docs/MACOS_ACCEPTANCE_V3.md](docs/MACOS_ACCEPTANCE_V3.md)（真实桌面端验收需在「系统设置 → 隐私与安全性 → 辅助功能」授权后按 12 步清单完成）。
 
 ## 本地 CLI 多账号与同号互斥防封（v1.04）
 
