@@ -698,19 +698,23 @@ private struct EmbeddedGuiBridgePanel: View {
                     .foregroundStyle(coordinator.accessibilityTrusted ? StarryTheme.green : StarryTheme.rose)
             }
 
-            HStack(spacing: 7) {
-                Button("刷新权限") {
-                    coordinator.refreshAccessibilityStatus()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    accessibilityButtons
                 }
-                .buttonStyle(.bordered)
-
-                Button("打开辅助功能设置") {
-                    coordinator.provider.openAccessibilitySettings()
+                VStack(alignment: .leading, spacing: 4) {
+                    accessibilityButtons
                 }
-                .buttonStyle(.bordered)
             }
             .font(.system(size: 9, weight: .medium))
             .controlSize(.small)
+
+            if !coordinator.accessibilityTrusted {
+                Text("若之前授权过旧版本，请在系统设置中移除旧条目后再授权当前 App。")
+                    .font(.system(size: 9))
+                    .foregroundStyle(StarryTheme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let approval = coordinator.pendingApproval {
                 pendingApprovalCard(approval)
@@ -746,6 +750,25 @@ private struct EmbeddedGuiBridgePanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(StarryTheme.sidebarBg)
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(StarryTheme.border))
+    }
+
+    @ViewBuilder
+    private var accessibilityButtons: some View {
+        Button("刷新权限") {
+            coordinator.refreshAccessibilityStatus()
+        }
+        .buttonStyle(.bordered)
+
+        Button("请求授权") {
+            _ = coordinator.provider.promptForTrust()
+            coordinator.refreshAccessibilityStatus()
+        }
+        .buttonStyle(.bordered)
+
+        Button("打开辅助功能设置") {
+            coordinator.provider.openAccessibilitySettings()
+        }
+        .buttonStyle(.bordered)
     }
 
     private func pendingApprovalCard(_ job: GuiJob) -> some View {

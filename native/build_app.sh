@@ -3,9 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-OUT_APP="${OUT_APP:-/Applications/elysia work agent v3.03.app}"
+OUT_APP="${OUT_APP:-/Applications/elysia work agent.app}"
 BUILD_DIR="$SCRIPT_DIR/build"
-STAGING_APP="$BUILD_DIR/elysia work agent v3.03.app"
+STAGING_APP="$BUILD_DIR/elysia work agent.app"
 SOURCE_IMAGE="$SCRIPT_DIR/assets/app_icon_source.png"
 ICON_PNG="$BUILD_DIR/app_icon_1024.png"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
@@ -118,9 +118,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>elysia work agent v3.03</string>
+    <string>elysia work agent</string>
     <key>CFBundleDisplayName</key>
-    <string>elysia work agent v3.03</string>
+    <string>elysia work agent</string>
     <key>CFBundleExecutable</key>
     <string>ElysiaWorkAgent</string>
     <key>CFBundleIdentifier</key>
@@ -128,9 +128,9 @@ cat > "$STAGING_APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.03</string>
+    <string>3.04</string>
     <key>CFBundleVersion</key>
-    <string>16</string>
+    <string>17</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
@@ -153,9 +153,43 @@ rm -rf "$OUT_APP"
 mkdir -p "$(dirname -- "$OUT_APP")"
 ditto "$STAGING_APP" "$OUT_APP"
 rm -rf "$STAGING_APP" "$ICONSET_DIR" "$ICON_PNG"
-codesign --force --deep --sign - "$OUT_APP"
+
+SIGNING_IDENTITY="${CODESIGN_IDENTITY:-}"
+if [[ -z "$SIGNING_IDENTITY" ]]; then
+    CODESIGN_IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    SIGNING_IDENTITY="$(awk '
+        /^[[:space:]]*[0-9]+\)/ && /Apple Development:/ {
+            identity = $0
+            sub(/^[^\"]*\"/, "", identity)
+            sub(/\".*$/, "", identity)
+            print identity
+            exit
+        }
+    ' <<< "$CODESIGN_IDENTITIES")"
+    if [[ -z "$SIGNING_IDENTITY" ]]; then
+        SIGNING_IDENTITY="$(awk '
+            /^[[:space:]]*[0-9]+\)/ && /ElysiaWorkAgent/ {
+                identity = $0
+                sub(/^[^\"]*\"/, "", identity)
+                sub(/\".*$/, "", identity)
+                print identity
+                exit
+            }
+        ' <<< "$CODESIGN_IDENTITIES")"
+    fi
+fi
+
+if [[ -z "$SIGNING_IDENTITY" ]]; then
+    SIGNING_IDENTITY="-"
+fi
+if [[ "$SIGNING_IDENTITY" == "-" ]]; then
+    echo "Note: using ad-hoc signing; create an Apple Development certificate in Xcode Settings -> Accounts -> Manage Certificates to persist macOS Accessibility permissions across updates."
+fi
+
+codesign --force --deep --sign "$SIGNING_IDENTITY" "$OUT_APP"
 codesign --verify --deep --strict "$OUT_APP"
 
 printf 'Built %s\n' "$OUT_APP"
-printf 'Version: %s / %s\n' 'v3.03' '3.03 (build 16)'
+printf 'Signing identity: %s\n' "$SIGNING_IDENTITY"
+printf 'Version: %s / %s\n' 'v3.04' '3.04 (build 17)'
 printf 'Repository root: %s\n' "$REPO_ROOT"
